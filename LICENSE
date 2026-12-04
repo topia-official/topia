@@ -1,0 +1,32 @@
+Topia (桃源) — Dual License (GNU AGPL v3.0 / Commercial License)
+Copyright (C) 2026 Topia Authors
+
+This software is dual-licensed under the following two options:
+
+1. OPEN SOURCE LICENSE (GNU AGPL-3.0-only)
+   For personal use, academic use, and open-source projects, this program is
+   free software: you can redistribute it and/or modify it under the terms of
+   the GNU Affero General Public License as published by the Free Software
+   Foundation, version 3 of the License.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+   GNU Affero General Public License for more details.
+
+   If you modify this program, or any covered work, and make it available to
+   users over a network or distribute modified versions, you MUST make the
+   complete Corresponding Source of your modified version publicly available
+   under the GNU AGPL-3.0 license.
+
+   Full text of the GNU Affero General Public License v3.0:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+2. COMMERCIAL LICENSE
+   If you wish to use, modify, white-label, embed, or redistribute Topia in a
+   closed-source commercial product or proprietary enterprise deployment
+   without complying with the copyleft obligations of the GNU AGPL-3.0, you
+   must obtain a separate Commercial License from the copyright holder.
+
+   See LICENSE-COMMERCIAL.md for commercial licensing details and contact
+   information.

@@ -1,0 +1,21 @@
+{
+  "name": "topia",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "Topia (桃源) — Local-first cross-platform knowledge base and multi-view database with Block Graph + Transaction SQLite kernel",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=@topia/desktop run dev",
+    "build": "npm --workspace=@topia/core run build && npm --workspace=@topia/editor run build && npm --workspace=@topia/database run build && npm --workspace=@topia/mcp run build && npm --workspace=@topia/desktop run build",
+    "test": "npm --workspace=@topia/core run test && npm --workspace=@topia/editor run test && npm --workspace=@topia/database run test && npm --workspace=@topia/mcp run test",
+    "typecheck": "npm --workspace=@topia/core run typecheck && npm --workspace=@topia/editor run typecheck && npm --workspace=@topia/database run typecheck && npm --workspace=@topia/mcp run typecheck && npm --workspace=@topia/desktop run typecheck",
+    "mcp": "node ./apps/mcp/dist/index.js"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

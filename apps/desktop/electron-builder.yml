@@ -1,0 +1,37 @@
+appId: com.topia.desktop
+productName: Topia
+executableName: topia
+electronVersion: 45.5.0
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - build/icon.png
+  - build/icon-mac.png
+  - package.json
+extraResources:
+  - from: ../mcp/dist
+    to: mcp/dist
+asar: true
+afterPack: build/after-pack.cjs
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  target:
+    - dmg
+    - zip
+  artifactName: Topia-${version}-${arch}.${ext}
+win:
+  target:
+    - nsis
+  artifactName: Topia-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  category: Office
+  target:
+    - AppImage
+    - deb
+  artifactName: Topia-${version}-${arch}.${ext}
