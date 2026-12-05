@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <radialGradient id="topia-bg" cx="50%" cy="16%" r="92%">
+      <stop offset="0%" stop-color="#22312A"/>
+      <stop offset="62%" stop-color="#15201B"/>
+      <stop offset="100%" stop-color="#0E1612"/>
+    </radialGradient>
+    <radialGradient id="topia-peach" cx="35%" cy="28%" r="78%">
+      <stop offset="0%" stop-color="#FFE6CE"/>
+      <stop offset="45%" stop-color="#FFB994"/>
+      <stop offset="82%" stop-color="#F48469"/>
+      <stop offset="100%" stop-color="#DF6A55"/>
+    </radialGradient>
+    <linearGradient id="topia-curl" x1="544" y1="656" x2="736" y2="832" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7EC"/>
+      <stop offset="65%" stop-color="#FCE0C4"/>
+      <stop offset="100%" stop-color="#F0B996"/>
+    </linearGradient>
+    <linearGradient id="topia-leaf" x1="496" y1="128" x2="672" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4ECBC"/>
+      <stop offset="100%" stop-color="#A8CE8C"/>
+    </linearGradient>
+    <filter id="topia-drop" x="112" y="96" width="800" height="864" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="40" stdDeviation="40" flood-color="#050A08" flood-opacity="0.38"/>
+    </filter>
+    <clipPath id="topia-clip">
+      <path d="M512 332C448 260 316 256 244 340C168 428 180 580 252 684C324 788 448 844 512 868L772 652C832 572 844 428 772 340C700 252 576 260 512 332Z"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#topia-bg)"/>
+  <rect x="6" y="6" width="1012" height="1012" rx="218" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="12"/>
+  <g filter="url(#topia-drop)">
+    <path d="M496 260C492 180 556 132 660 136C648 212 584 268 496 260Z" fill="url(#topia-leaf)"/>
+    <path d="M496 260C552 220 608 176 660 136C648 212 584 268 496 260Z" fill="#7EA966" fill-opacity="0.32"/>
+    <g clip-path="url(#topia-clip)">
+      <rect x="160" y="240" width="704" height="656" fill="url(#topia-peach)"/>
+      <ellipse cx="352" cy="416" rx="112" ry="64" transform="rotate(-24 352 416)" fill="#FFFFFF" fill-opacity="0.22"/>
+      <path d="M176 672C288 748 416 772 540 764L520 896H176V672Z" fill="#C9594D" fill-opacity="0.78"/>
+      <path d="M496 872C516 732 568 644 680 632L784 652L512 880Z" fill="#6F2920" fill-opacity="0.28"/>
+    </g>
+    <path d="M512 868C534.4 748 568 681.6 638.4 664C684 652.8 734.4 656.8 772 652L512 868Z" fill="url(#topia-curl)"/>
+  </g>
+</svg>

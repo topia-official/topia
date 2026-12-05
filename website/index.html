@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Topia (桃源) — Local-First Knowledge Base, Multi-View Database &amp; AI Workspace</title>
+  <meta name="description" content="Topia (桃源) is an open-source, 100% local-first cross-platform knowledge base, 8-view database, built-in BYOK AI sidebar, MCP server, and plugin-extensible desktop app." />
+  <meta property="og:title" content="Topia (桃源) — Local-First Knowledge Base &amp; AI Workspace" />
+  <meta property="og:description" content="Notion-level smoothness meets Obsidian-level local freedom. Open-source, zero limits, macOS / Windows / Linux." />
+  <meta property="og:image" content="assets/showcase-ai.png" />
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Topia Home">
+        <img src="assets/icon.svg" alt="" width="30" height="30" class="brand-icon" />
+        <span class="brand-name">Topia</span>
+        <span class="brand-sub" data-i18n="brandSub">桃源</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#compare" data-i18n="navCompare">Compare</a>
+        <a href="#download" data-i18n="navDownload">Download</a>
+        <a href="https://github.com/topia-official/topia" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" id="lang-toggle" class="btn-ghost" aria-label="Switch language">中文</button>
+        <a href="#download" class="btn-primary btn-sm" data-i18n="navGetTopia">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="hero-badge">
+          <span class="badge-dot" aria-hidden="true"></span>
+          <span id="hero-version-text">Open Source · v0.1.0 · AGPL-3.0</span>
+        </div>
+
+        <h1 class="hero-title" data-i18n="heroTitle">
+          Your knowledge, locally owned.<br />Built for thinking, databases &amp; AI.
+        </h1>
+
+        <p class="hero-lead" data-i18n="heroLead">
+          Topia combines block-based editing and 8-view databases with 100% local SQLite storage, optional cloud sync, third-party plugins, and built-in BYOK AI + MCP.
+        </p>
+
+        <div class="hero-cta">
+          <a id="primary-download-btn" href="https://github.com/topia-official/topia/releases/latest" class="btn-primary btn-lg">
+            <span id="primary-download-label" data-i18n="heroDownloadDefault">Download Latest Release</span>
+            <span id="primary-download-meta" class="btn-meta">v0.1.0</span>
+          </a>
+          <a href="https://github.com/topia-official/topia" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-lg">
+            <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+            <span data-i18n="heroGithub">View on GitHub</span>
+          </a>
+        </div>
+
+        <p class="hero-platforms" data-i18n="heroPlatforms">
+          Free &amp; open-source for macOS (Apple Silicon &amp; Intel), Windows, and Linux. Zero block or upload limits.
+        </p>
+
+        <!-- Interactive Showcase Tabs -->
+        <div class="showcase">
+          <div class="tablist" role="tablist" aria-label="Product showcase">
+            <button type="button" role="tab" id="tab-ai" aria-selected="true" tabindex="0" data-panel="panel-ai" data-i18n="tabAi">Built-in AI &amp; MCP</button>
+            <button type="button" role="tab" id="tab-workspace" aria-selected="false" tabindex="-1" data-panel="panel-workspace" data-i18n="tabWorkspace">Home &amp; Workspace</button>
+            <button type="button" role="tab" id="tab-database" aria-selected="false" tabindex="-1" data-panel="panel-database" data-i18n="tabDatabase">8-View Databases</button>
+            <button type="button" role="tab" id="tab-plugins" aria-selected="false" tabindex="-1" data-panel="panel-plugins" data-i18n="tabPlugins">Plugins &amp; Safe Mode</button>
+            <button type="button" role="tab" id="tab-sync" aria-selected="false" tabindex="-1" data-panel="panel-sync" data-i18n="tabSync">Local &amp; Cloud Sync</button>
+          </div>
+
+          <div class="showcase-panels">
+            <div id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" tabindex="0">
+              <div class="panel-frame">
+                <img
+                  src="assets/showcase-ai.png"
+                  alt="Topia workspace with built-in Topia AI sidebar and edit toggle"
+                  width="1600"
+                  height="960"
+                  fetchpriority="high"
+                />
+              </div>
+            </div>
+
+            <div id="panel-workspace" role="tabpanel" aria-labelledby="tab-workspace" hidden="until-found">
+              <div class="panel-frame">
+                <img
+                  src="assets/showcase-home.png"
+                  alt="Topia Home dashboard with recently visited pages and quick creation cards"
+                  width="1600"
+                  height="960"
+                  fetchpriority="low"
+                  loading="lazy"
+                />
+              </div>
+            </div>
+
+            <div id="panel-database" role="tabpanel" aria-labelledby="tab-database" hidden="until-found">
+              <div class="panel-frame">
+                <img
+                  src="assets/showcase-database.png"
+                  alt="Topia multi-view database showing Habit Tracker calendar with formula progress rings"
+                  width="1600"
+                  height="1020"
+                  fetchpriority="low"
+                  loading="lazy"
+                />
+              </div>
+            </div>
+
+            <div id="panel-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden="until-found">
+              <div class="panel-frame">
+                <img
+                  src="assets/showcase-plugins.png"
+                  alt="Topia third-party community plugins manager with Safe Mode and settings menu"
+                  width="1600"
+                  height="1040"
+                  fetchpriority="low"
+                  loading="lazy"
+                />
+              </div>
+            </div>
+
+            <div id="panel-sync" role="tabpanel" aria-labelledby="tab-sync" hidden="until-found">
+              <div class="panel-frame">
+                <img
+                  src="assets/showcase-sync.png"
+                  alt="Topia multi-workspace switcher with OneDrive cloud sync and local storage"
+                  width="1400"
+                  height="1040"
+                  fetchpriority="low"
+                  loading="lazy"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="featuresEyebrow">Built for Speed &amp; Ownership</p>
+          <h2 class="section-title" data-i18n="featuresTitle">Everything you love, without the lock-in.</h2>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">🪨</div>
+            <h3 data-i18n="feat1Title">100% Local-First SQLite</h3>
+            <p data-i18n="feat1Desc">Powered by built-in node:sqlite (WAL + FTS5) and SHA-256 deduplicated attachments. Instant offline launch with zero block, row, or file-size limits.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">✍️</div>
+            <h3 data-i18n="feat2Title">Fluid Block Editor</h3>
+            <p data-i18n="feat2Desc">Slash commands, four-zone multi-column drag layouts, CJK IME protection, KaTeX math, synced blocks, floating page outline, and clean Markdown import/export.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">🗂️</div>
+            <h3 data-i18n="feat3Title">8 Native Database Views</h3>
+            <p data-i18n="feat3Desc">Table, Board, Timeline (Gantt), Calendar, List, Gallery, Chart, and Form—backed by bidirectional Relations, Rollups, Formula 2.0, and Side Peek drawers.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">✨</div>
+            <h3 data-i18n="feat4Title">Built-in BYOK AI &amp; MCP</h3>
+            <p data-i18n="feat4Desc">Bring your own DeepSeek, OpenAI, SiliconFlow, or local Ollama key. Multi-tab AI sidebar with page citations and a unified local MCP server for Claude, Cursor &amp; Codex.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">🧩</div>
+            <h3 data-i18n="feat5Title">Plugins &amp; CSS Snippets</h3>
+            <p data-i18n="feat5Desc">Extend Topia with local plugins (topbar buttons, side panels, dedicated settings tabs, Safe Mode) and live custom CSS snippets for full visual control.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">☁️</div>
+            <h3 data-i18n="feat6Title">Bring Your Own Sync</h3>
+            <p data-i18n="feat6Desc">Sync safely across devices via OneDrive, iCloud Drive, or Dropbox using immutable snapshots—or connect your own WebDAV, NAS, or private HTTP server.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Table Section -->
+    <section id="compare" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="compareEyebrow">Why Topia?</p>
+          <h2 class="section-title" data-i18n="compareTitle">Smoothness of cloud workspaces. Freedom of local vaults.</h2>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="compare-caption" class="table-wrapper">
+          <table id="compare-table" class="compare-table">
+            <caption id="compare-caption" class="sr-only" data-i18n="compareCaption">Comparison between Topia, cloud workspaces, and plain Markdown vaults</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="colCapability">Capability</th>
+                <th scope="col" class="col-highlight" data-i18n="colTopia">Topia (桃源)</th>
+                <th scope="col" data-i18n="colCloud">Cloud Workspaces</th>
+                <th scope="col" data-i18n="colMarkdown">Plain Markdown Vaults</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" data-i18n="row1Head">Data Ownership</th>
+                <td class="cell-highlight" data-i18n="row1Topia">100% local SQLite + deduplicated attachments</td>
+                <td data-i18n="row1Cloud">Cloud-hosted only</td>
+                <td data-i18n="row1Md">Local .md files</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="row2Head">Usage Limits</th>
+                <td class="cell-highlight" data-i18n="row2Topia">Zero limits (blocks, rows, file size)</td>
+                <td data-i18n="row2Cloud">Block &amp; 5 MB upload limits on free tier</td>
+                <td data-i18n="row2Md">No limits</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="row3Head">Multi-View Databases</th>
+                <td class="cell-highlight" data-i18n="row3Topia">Native 8 views + Relations + Formula 2.0</td>
+                <td data-i18n="row3Cloud">Native</td>
+                <td data-i18n="row3Md">Requires stitching community plugins</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="row4Head">Built-in AI</th>
+                <td class="cell-highlight" data-i18n="row4Topia">BYOK (DeepSeek / OpenAI / Ollama / custom)</td>
+                <td data-i18n="row4Cloud">Paid monthly add-on</td>
+                <td data-i18n="row4Md">Requires third-party plugins</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="row5Head">Agent MCP Access</th>
+                <td class="cell-highlight" data-i18n="row5Topia">Built-in local MCP server (read &amp; write)</td>
+                <td data-i18n="row5Cloud">Rate-limited cloud API</td>
+                <td data-i18n="row5Md">External bridge tools</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="row6Head">Offline Experience</th>
+                <td class="cell-highlight" data-i18n="row6Topia">Full functionality offline</td>
+                <td data-i18n="row6Cloud">Limited offline cache</td>
+                <td data-i18n="row6Md">Full functionality offline</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Section -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="downloadEyebrow">Download Topia</p>
+          <h2 class="section-title" data-i18n="downloadTitle">Install on macOS, Windows, or Linux.</h2>
+          <p class="section-sub">
+            <span data-i18n="downloadLatestPrefix">Latest release:</span>
+            <strong id="release-tag-badge">v0.1.0</strong>
+            ·
+            <a id="release-notes-link" href="https://github.com/topia-official/topia/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="downloadAllAssets">View release notes &amp; all assets on GitHub</a>
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <div class="download-card" id="card-mac-arm">
+            <div class="dl-os">macOS</div>
+            <div class="dl-arch" data-i18n="dlMacArm">Apple Silicon (M1–M4)</div>
+            <a id="dl-mac-arm" class="btn-primary btn-full" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-arm64.dmg">
+              <span data-i18n="dlBtnDmg">Download .dmg</span>
+            </a>
+            <a id="dl-mac-arm-zip" class="dl-secondary" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-arm64.zip" data-i18n="dlZipAlt">Or download .zip</a>
+          </div>
+
+          <div class="download-card" id="card-mac-x64">
+            <div class="dl-os">macOS</div>
+            <div class="dl-arch" data-i18n="dlMacIntel">Intel (x64)</div>
+            <a id="dl-mac-x64" class="btn-secondary btn-full" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-x64.dmg">
+              <span data-i18n="dlBtnDmg">Download .dmg</span>
+            </a>
+            <a id="dl-mac-x64-zip" class="dl-secondary" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-x64.zip" data-i18n="dlZipAlt">Or download .zip</a>
+          </div>
+
+          <div class="download-card" id="card-win">
+            <div class="dl-os">Windows</div>
+            <div class="dl-arch">Windows 10 / 11 (x64)</div>
+            <a id="dl-win" class="btn-secondary btn-full" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-Setup-0.1.0-x64.exe">
+              <span data-i18n="dlBtnExe">Download .exe</span>
+            </a>
+            <span class="dl-secondary dl-muted" data-i18n="dlWinNote">SmartScreen: More info → Run anyway</span>
+          </div>
+
+          <div class="download-card" id="card-linux">
+            <div class="dl-os">Linux</div>
+            <div class="dl-arch">x86_64</div>
+            <a id="dl-linux-appimage" class="btn-secondary btn-full" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-x86_64.AppImage">
+              <span data-i18n="dlBtnAppImage">Download .AppImage</span>
+            </a>
+            <a id="dl-linux-deb" class="dl-secondary" href="https://github.com/topia-official/topia/releases/download/v0.1.0/Topia-0.1.0-amd64.deb" data-i18n="dlDebAlt">Or Debian / Ubuntu .deb</a>
+          </div>
+        </div>
+
+        <!-- macOS Gatekeeper Tip -->
+        <div class="install-tip">
+          <div class="tip-title" data-i18n="macTipTitle">macOS First-Launch Guide</div>
+          <p class="tip-desc" data-i18n="macTipDesc">
+            Community builds use free ad-hoc signing (not yet Apple-notarized). After dragging Topia.app to Applications, either open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or run once in Terminal:
+          </p>
+          <div class="code-copy-row">
+            <code id="xattr-cmd">xattr -cr /Applications/Topia.app</code>
+            <button type="button" id="copy-xattr-btn" class="btn-ghost btn-xs" data-i18n="copyBtn">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- License Banner -->
+    <section class="section section-alt">
+      <div class="container license-box">
+        <div>
+          <h2 class="license-title" data-i18n="licenseTitle">Dual-Licensed: AGPL-3.0 + Commercial</h2>
+          <p class="license-desc" data-i18n="licenseDesc">
+            100% free and open-source for personal use and AGPL-3.0 open-source derivatives. Need closed-source customization, OEM embedding, or enterprise support? Commercial licensing is available.
+          </p>
+        </div>
+        <div class="license-actions">
+          <a href="https://github.com/topia-official/topia/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="btn-secondary" data-i18n="licenseAgpl">GNU AGPL-3.0</a>
+          <a href="https://github.com/topia-official/topia/blob/main/LICENSE-COMMERCIAL.md" target="_blank" rel="noopener noreferrer" class="btn-primary" data-i18n="licenseCommercial">Commercial License</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/icon.svg" alt="" width="22" height="22" loading="lazy" />
+        <span>Topia (桃源)</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/topia-official/topia" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/topia-official/topia/releases" target="_blank" rel="noopener noreferrer" data-i18n="footerReleases">Releases</a>
+        <a href="https://github.com/topia-official/topia/issues" target="_blank" rel="noopener noreferrer" data-i18n="footerIssues">Issues</a>
+        <a href="mailto:zhunxuanli37@gmail.com" data-i18n="footerContact">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
