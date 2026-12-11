@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Ellipsis, Plus } from 'lucide-react'
 import { richTextToPlainText, simpleTableAnchors, simpleTableCell, simpleTableCellColors, simpleTableColumns,
   simpleTableGrid, simpleTableTrackGroups, tableRectsIntersect, type BlockRecord, type RichText, type SimpleTableCellColors,
@@ -66,7 +66,7 @@ function cellSelector(address: CellAddress) {
   return '[data-table-row="' + CSS.escape(address.row) + '"] [data-table-column="' + CSS.escape(address.column) + '"]'
 }
 
-export function SimpleTable({ block, blocks, actions, readOnly, consumePlainPaste }: {
+function SimpleTableInner({ block, blocks, actions, readOnly, consumePlainPaste }: {
   block: BlockRecord
   blocks: Record<string, BlockRecord>
   actions: TableActions
@@ -109,15 +109,15 @@ export function SimpleTable({ block, blocks, actions, readOnly, consumePlainPast
     }
   }
 
+  const fitToPage = Boolean(block.format.table_block_fit_to_page)
   const [containerWidth, setContainerWidth] = useState(0)
   useLayoutEffect(() => {
+    if (!fitToPage) return
     const element = root.current!
-    const measure = () => setContainerWidth(element.clientWidth)
-    measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(([entry]) => setContainerWidth(Math.round(entry.contentRect.width)))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [fitToPage])
   const widths = columnWidths(columns, block.format, containerWidth - (readOnly ? 0 : RAIL_WIDTH))
   const [preview, setPreview] = useState<{ column: string; width: number } | null>(null)
   const [resizePreview, setResizePreview] = useState<TableResizePreview | null>(null)
@@ -202,9 +202,10 @@ export function SimpleTable({ block, blocks, actions, readOnly, consumePlainPast
     if (pending.selectTrack) {
       selectCells(address, address)
       cell.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    } else cell.focus()
+    } else if (readOnly) cell.focus()
+    else focusSimpleTableTextEnd(cell)
     setPending(null)
-  }, [pending, block.version, rowIds, columns, spanAt])
+  }, [pending, block.version, rowIds, columns, spanAt, readOnly])
 
   useLayoutEffect(() => {
     if (!resizeScroll || block.version < resizeScroll.version || !scroll.current) return
@@ -511,7 +512,7 @@ export function SimpleTable({ block, blocks, actions, readOnly, consumePlainPast
     </div>}
     {/* Native overlay scrollbars need a gutter below the row and resize handles. */}
     <div ref={scroll} data-table-scroll="" className="max-w-full overflow-x-auto"
-      style={{ paddingBottom: !readOnly && tableExtent > containerWidth ? SCROLLBAR_CLEARANCE : undefined }}>
+      style={{ paddingBottom: readOnly ? undefined : `calc(max(0, sign(${tableExtent}px - 100%)) * ${SCROLLBAR_CLEARANCE}px)` }}>
       <div className="relative" style={{
         width: tableExtent,
         minHeight: resizePreview ? resizePreview.height + rails : undefined
@@ -627,3 +628,10 @@ export function SimpleTable({ block, blocks, actions, readOnly, consumePlainPast
       onClose={restore => { setContext(null); if (restore) table.current?.focus({ preventScroll: true }) }} />}
   </div>
 }
+
+
+export const SimpleTable = memo(SimpleTableInner, (prev, next) => {
+  if (prev.block !== next.block || prev.readOnly !== next.readOnly) return false
+  if (prev.block.content.length !== next.block.content.length) return false
+  return prev.block.content.every((id) => prev.blocks[id] === next.blocks[id])
+})

@@ -1,6 +1,6 @@
 import { useUiText } from '@topia/core/ui-language'
 import { PageIcon } from '@topia/core/page-icon'
-import { lazy, Suspense, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { MediaBlock } from './MediaBlock.js'
 import { MediaActionsMenu } from './MediaActionsMenu.js'
 import { BookmarkBlock } from './BookmarkBlock.js'
@@ -10,6 +10,7 @@ import type { BlockEditorActions } from '../BlockEditor.js'
 import { outlineHeadingLevel, type OutlineHeading } from '../menus/PageOutline.js'
 import { EquationBlock } from './EquationBlock.js'
 import { CodeBlock } from './CodeBlock.js'
+import { HtmlBlock } from './HtmlBlock.js'
 import {
   CornerUpRight,
   Download,
@@ -57,7 +58,7 @@ import type { RangeDirection } from '../rich-text/keyboard-movement.js'
 export interface BlockNodeCallbacks {
   tableActions: BlockEditorActions
   registerHandle: (blockId: string, handle: RichTextEditorHandle | null) => void
-  onUpdateProps: (blockId: string, patch: BlockProperties) => void
+  onUpdateProps: (blockId: string, patch: BlockProperties) => Promise<BlockRecord>
   onAddToggleContent: (blockId: string) => void
   onActivateBlock: (blockId: string) => boolean
   onSplitBlock: (blockId: string, before: RichText, after: RichText, atStart: boolean) => void
@@ -132,7 +133,7 @@ export function BlockSiblings(props: Omit<BlockNodeProps, 'blockId' | 'siblingIn
   })
 }
 
-function BlockNode({
+const BlockNode = memo(function BlockNode({
   ordinal,
   blockId,
   blocks,
@@ -171,6 +172,7 @@ function BlockNode({
     return (
       <div
         data-block-id={block.id}
+        data-column-list=""
         data-media-columns={mediaLayout}
         data-media-column-count={mediaLayout ? colIds.length : undefined}
         className="my-2 flex w-full items-start gap-0"
@@ -418,11 +420,11 @@ function BlockNode({
       case 'file': {
         const src = block.format.display_source || richTextToPlainText(block.properties.source)
         const title = richTextToPlainText(block.properties.title)
+        const kind = mediaBlockKind(block.type, title, src)
         const external = externalLinkUrl(src)
         const local = isWorkspaceAssetUrl(src)
-        const dataImage = block.type === 'image' && /^data:image\//i.test(src)
+        const dataImage = kind === 'image' && /^data:image\//i.test(src)
         const mediaSource = local || dataImage || /^https?:/.test(external ?? '') ? src : undefined
-        const kind = mediaBlockKind(block.type, title, src)
         const accept = kind && kind !== 'file' ? MEDIA_FILE_ACCEPT[kind] : undefined
         const isPdf = kind === 'pdf'
         const isAudio = kind === 'audio'
@@ -437,7 +439,7 @@ function BlockNode({
         const replaceAsset = callbacks.tableActions.onReplaceAttachment
         const replace = !readOnly && replaceAsset ? (file: File) => replaceAsset(block.id, src, file) : undefined
         const replaceMenu = replace ? <MediaActionsMenu accept={accept} onReplace={replace} onError={notifyFailure} /> : undefined
-        const copy = block.type === 'image' && (local || dataImage) ? callbacks.tableActions.onCopyImage : undefined
+        const copy = kind === 'image' && (local || dataImage) ? callbacks.tableActions.onCopyImage : undefined
         if (isPdf) {
           const pdfSource = local ? src : webBookmarkUrl(src)
           return <Suspense fallback={<div className="ln-media-fallback">正在加载 PDF…</div>}>
@@ -447,10 +449,11 @@ function BlockNode({
             } />
           </Suspense>
         }
-        if (mediaSource && (block.type === 'image' || isVideo || isAudio)) {
+        if (mediaSource && (kind === 'image' || isVideo || isAudio)) {
           return <MediaBlock source={mediaSource} title={title} caption={richTextToPlainText(block.properties.caption)} width={block.format.block_width}
             alignment={block.format.media_alignment} video={isVideo} audio={isAudio} readOnly={readOnly}
-            accept={accept} onOpen={open} onCopy={copy} onDownload={download} onReplace={replace} onError={notifyFailure}
+            accept={accept} onOpen={open} onCopy={copy}
+            onCopyLinkedImage={kind === 'image' && !local && !dataImage ? callbacks.tableActions.onCopyLinkedImage : undefined} onDownload={download} onReplace={replace} onError={notifyFailure}
             onCaption={caption => callbacks.tableActions.updateBlockProperties(block.id, { caption: plainTextToRichText(caption) })}
             onAlignment={alignment => {
               void callbacks.tableActions.updateBlockFormat(block.id, { media_alignment: alignment }).catch(notifyFailure)
@@ -483,6 +486,45 @@ function BlockNode({
           onLanguage={value => callbacks.onUpdateProps(block.id, { language: plainTextToRichText(value) })}
           onError={cause => callbacks.tableActions.onNotify?.(cause instanceof Error ? cause.message : String(cause))}
         />
+
+      case 'html': {
+        const htmlSrc = block.format.display_source || richTextToPlainText(block.properties.source)
+        const htmlInline = richTextToPlainText(block.properties.caption)
+        const htmlTitle = richTextToPlainText(block.properties.title)
+        const notifyFailure = (error: unknown) =>
+          callbacks.tableActions.onNotify?.(error instanceof Error ? error.message : String(error))
+        const replaceAsset = callbacks.tableActions.onReplaceAttachment
+        return <HtmlBlock
+          title={htmlTitle}
+          inlineHtml={htmlInline}
+          source={isWorkspaceAssetUrl(htmlSrc) ? htmlSrc : undefined}
+          collapsed={block.format.toggle_collapsed === true}
+          height={typeof block.format.block_height === 'number' ? block.format.block_height : undefined}
+          readOnly={readOnly}
+          onToggleCollapsed={collapsed => {
+            void callbacks.tableActions.updateBlockFormat(block.id, { toggle_collapsed: collapsed }).catch(notifyFailure)
+          }}
+          onUpdateTitle={nextTitle => {
+            callbacks.onUpdateProps(block.id, { title: plainTextToRichText(nextTitle) })
+          }}
+          onUpdateInlineHtml={nextHtml => {
+            callbacks.onUpdateProps(block.id, { caption: plainTextToRichText(nextHtml), source: [] })
+            if (block.format.display_source) {
+              void callbacks.tableActions.updateBlockFormat(block.id, { display_source: '' }).catch(notifyFailure)
+            }
+          }}
+          onImportHtmlFile={replaceAsset ? async (file, extractedTitle) => {
+            await replaceAsset(block.id, htmlSrc || '', file)
+            const patch: BlockProperties = { caption: [] }
+            if (!htmlTitle.trim() && extractedTitle) patch.title = plainTextToRichText(extractedTitle)
+            callbacks.onUpdateProps(block.id, patch)
+          } : undefined}
+          onResizeHeight={nextHeight => {
+            void callbacks.tableActions.updateBlockFormat(block.id, { block_height: nextHeight }).catch(notifyFailure)
+          }}
+          onError={notifyFailure}
+        />
+      }
 
       case 'equation':
         return <EquationBlock
@@ -665,6 +707,7 @@ function BlockNode({
       ref={rowRef}
       data-block-id={block.id}
       data-block-row=""
+      data-top-block={ancestorIds.size === 0 ? '' : undefined}
       data-outline-heading={headingLevel}
       data-synced-mirror={block.type === 'synced_reference' ? '' : undefined}
       data-synced-source-id={block.type === 'synced_reference' ? block.format.synced_source_id : undefined}
@@ -771,4 +814,20 @@ function BlockNode({
       )}
     </div>
   )
-}
+}, (prev, next) => {
+  if (prev.blockId !== next.blockId || prev.ordinal !== next.ordinal || prev.readOnly !== next.readOnly) return false
+  if (prev.selectedBlockIds.has(prev.blockId) !== next.selectedBlockIds.has(next.blockId)) return false
+  if (prev.ancestorIds.size !== next.ancestorIds.size) return false
+  const prevBlock = prev.blocks[prev.blockId]
+  const nextBlock = next.blocks[next.blockId]
+  if (prevBlock !== nextBlock) return false
+  if (!prevBlock) return true
+  if (prevBlock.type === 'table_of_contents' || prevBlock.type === 'synced_reference' || prevBlock.type === 'collection_view') return false
+  if (prevBlock.content.length > 0) {
+    if (prevBlock.type === 'table') {
+      return prevBlock.content.every((id) => prev.blocks[id] === next.blocks[id])
+    }
+    return false
+  }
+  return prev.callbacks === next.callbacks
+})

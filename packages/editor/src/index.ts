@@ -5,6 +5,7 @@ export {
   type BlockEditorHandle
 } from './BlockEditor.js'
 export { restoreNativeSelection, snapshotNativeSelection, type TextSelectionSnapshot } from './rich-text/selection-snapshot.js'
+export { embeddedSvgFile } from './rich-text/clipboard-image.js'
 export { moveMenuFocus, useMenuPosition } from './menus/menu-hooks.js'
 export { BLOCK_DRAG_TYPE, type BlockPageDrag } from './blocks/use-block-drag.js'
 export {

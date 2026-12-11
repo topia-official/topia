@@ -3,9 +3,11 @@ import { richTextToPlainText, type BlockRecord, type MediaColumnLayout, type Pdf
 import { isWorkspaceAssetUrl } from './asset-url.js'
 
 export const MAX_CLIPBOARD_IMAGE_PIXELS = 32 * 1024 * 1024
+export const SVG_MIME_TYPE = 'image/svg+xml'
+export const SVG_CONTENT_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 
 export const MEDIA_FILE_ACCEPT = {
-  image: 'image/*,.heic,.heif',
+  image: 'image/*,.svg,.heic,.heif',
   video: 'video/*,.mp4,.m4v,.mov,.webm,.ogv,.mkv,.avi',
   pdf: 'application/pdf,.pdf',
   audio: 'audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.oga,.opus'
@@ -13,13 +15,15 @@ export const MEDIA_FILE_ACCEPT = {
 
 const imageTypes: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-  avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
+  avif: 'image/avif', bmp: 'image/bmp', svg: SVG_MIME_TYPE, ico: 'image/x-icon',
   heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff'
 }
 
 export function imageMimeType(filename: string, mimeType?: string): string | undefined {
+  const fromExtension = extensionMimeType(imageTypes, filename)
+  if (fromExtension === SVG_MIME_TYPE || mimeType?.toLowerCase().split(';', 1)[0].trim() === SVG_MIME_TYPE) return SVG_MIME_TYPE
   if (mimeType?.startsWith('image/')) return mimeType
-  return extensionMimeType(imageTypes, filename)
+  return fromExtension
 }
 
 export function mediaBlockKind(type: BlockRecord['type'], title: string, source: string) {
@@ -27,6 +31,7 @@ export function mediaBlockKind(type: BlockRecord['type'], title: string, source:
     return type === 'image' || type === 'video' || type === 'audio' || type === 'pdf' ? type : undefined
   }
   if (pdfMimeType(title) || pdfMimeType(source)) return 'pdf'
+  if (imageMimeType(title) === SVG_MIME_TYPE || imageMimeType(source) === SVG_MIME_TYPE) return 'image'
   if (audioMimeType(title) || audioMimeType(source)) return 'audio'
   if (videoMimeType(title) || videoMimeType(source)) return 'video'
   return 'file'

@@ -330,6 +330,20 @@ class PageRenderer {
         body = ticks + plain(props.language).replace(/[`\r\n]/g, '') + '\n' + raw + '\n' + ticks
         break
       }
+      case 'html': {
+        const htmlSrc = b.format.display_source || plain(props.source)
+        const htmlInline = plain(props.caption)
+        const summaryLabel = title ? `HTML · ${title}` : 'HTML'
+        if (htmlInline) {
+          const ticks = fence(htmlInline, 3)
+          body = `<details>\n<summary>${summaryLabel}</summary>\n\n${ticks}html\n${htmlInline}\n${ticks}\n\n</details>`
+        } else if (htmlSrc) {
+          body = `[${summaryLabel}](${this.url(htmlSrc)})`
+        } else {
+          body = `<details>\n<summary>${summaryLabel}</summary>\n</details>`
+        }
+        break
+      }
       case 'divider': body = '---'; break
       case 'equation': body = '$$\n' + raw + '\n$$'; break
       case 'image': case 'file': case 'pdf': case 'audio': case 'video': case 'embed': {

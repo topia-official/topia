@@ -1,4 +1,4 @@
-import { inlineFontFamily, isInlineFont, advanceListOrdinal, orderedListStyle, bookmarkTitleUrl, isValidClipboardParagraphFormat, isValidClipboardSimpleTable, pageLinkTarget, parseWorkspaceLink, richTextToPlainText, workspaceLink, type ClipboardParagraph,
+import { inlineFontFamily, isInlineFont, advanceListOrdinal, orderedListStyle, bookmarkTitleUrl, isValidClipboardParagraphFormat, isValidClipboardSimpleTable, pageLinkTarget, parseWorkspaceLink, pastedMarkdownRichText, richTextToPlainText, workspaceLink, type ClipboardParagraph,
   type ClipboardParagraphFormat, type ClipboardSimpleTable, type RichText, type RichTextDecoration } from '@topia/core/shared'
 import { readDateMention } from './date-mention.js'
 
@@ -175,6 +175,47 @@ function readTableHTML(element: HTMLTableElement): ClipboardSimpleTable | undefi
   return table
 }
 
+function readExternalTable(element: HTMLTableElement, readCell: (cell: HTMLTableCellElement) => RichText): ClipboardSimpleTable | undefined {
+  const sourceRows = Array.from(element.rows)
+  const rows: ClipboardSimpleTable['rows'] = sourceRows.map(() => [])
+  const merges: ClipboardSimpleTable['merges'] = []
+  const groupEnds = new Map<Element | null, number>()
+  sourceRows.forEach((row, index) => groupEnds.set(row.parentElement, index))
+  let width = 0
+  for (const [r, row] of sourceRows.entries()) {
+    let column = 0
+    for (const cell of row.cells) {
+      while (rows[r][column]) column++
+      const groupEnd = groupEnds.get(row.parentElement)!
+      const bottom = cell.rowSpan ? Math.min(groupEnd, r + cell.rowSpan - 1) : groupEnd
+      const right = column + cell.colSpan - 1
+      width = Math.max(width, right + 1)
+      // Spans can make a small HTML fragment expand into a very large grid.
+      if (width * rows.length > 25_000) return
+      for (let y = r; y <= bottom; y++) {
+        for (let x = column; x <= right; x++) {
+          if (rows[y][x]) return
+          rows[y][x] = { value: [] }
+        }
+      }
+      rows[r][column] = { value: readCell(cell) }
+      if (bottom > r || right > column) merges.push({ top: r, bottom, left: column, right })
+      column = right + 1
+    }
+  }
+  if (!width) return
+  const firstRow = sourceRows[0]
+  const headerRow = firstRow.parentElement?.localName === 'thead' ||
+    firstRow.cells.length > 0 && Array.from(firstRow.cells).every(cell => cell.localName === 'th')
+  const body = headerRow ? sourceRows.slice(1) : sourceRows
+  return {
+    columns: Array.from({ length: width }, () => ({})),
+    rows: rows.map(row => Array.from({ length: width }, (_, column) => row[column] ?? { value: [] })),
+    merges, headerRow, headerColumn: body.length > 0 && body.every(row => row.cells[0]?.scope === 'row'),
+    fitWidth: false
+  }
+}
+
 type ListMarker = { ordinal: number; style: ReturnType<typeof orderedListStyle> }
 
 export function clipboardListMarkers(paragraphs: ClipboardParagraph[]): (ListMarker | undefined)[] {
@@ -315,11 +356,12 @@ function append(title: RichText, text: string, marks: Marks) {
   else title.push(marks.length ? [text, marks] : [text])
 }
 
-function parseHTML(html: string): ClipboardParagraph[] {
+function parseHTML(html: string, interpretMarkdown = false): ClipboardParagraph[] {
   // Template contents belong to an inert document. Never adopt pasted nodes
   // into the live document or use their URL-resolving properties.
   const template = document.createElement('template')
   template.innerHTML = html
+  const externalMarkdown = interpretMarkdown && !template.content.querySelector('[data-ln-type]')
   const output: ClipboardParagraph[] = []
 
   function flow(parent: ParentNode, shape: Shape, inherited: Marks, pre: boolean, force: boolean, level: number) {
@@ -328,7 +370,12 @@ function parseHTML(html: string): ClipboardParagraph[] {
     let title: RichText = []
     let space: Marks | undefined
     const flush = (empty = false) => {
-      if (title.length || empty) output.push({ ...shape, title })
+      if (title.length || empty) {
+        const markdown = externalMarkdown && !pre && title.every(([, marks]) => !marks?.length)
+          ? pastedMarkdownRichText(richTextToPlainText(title))
+          : undefined
+        output.push({ ...shape, title: markdown ?? title })
+      }
       title = []
       space = undefined
     }
@@ -368,7 +415,18 @@ function parseHTML(html: string): ClipboardParagraph[] {
       if (tag === 'table') {
         flush()
         const element = el as HTMLTableElement
-        const table = readTableHTML(element)
+        const readCell = (cell: HTMLTableCellElement): RichText => {
+          const start = output.length
+          const value: RichText = []
+          const cellPre = whiteSpace || /^(pre|pre-wrap|break-spaces)$/.test(cell.style.whiteSpace)
+          flow(cell, { type: 'text' }, inlineMarks(cell, innerMarks), cellPre, true, nesting + 1)
+          output.splice(start).forEach((line, i) => {
+            if (i) append(value, '\n', [])
+            for (const [str, decorations] of line.title) append(value, str, decorations ?? [])
+          })
+          return value
+        }
+        const table = readTableHTML(element) ?? readExternalTable(element, readCell)
         if (table) {
           const depth = /^\d{1,3}$/.test(el.dataset.lnDepth ?? '') ? Number(el.dataset.lnDepth) : shape.depth
           const format = clipboardFormat('table', { block_color: el.dataset.lnBlockColor })
@@ -380,12 +438,7 @@ function parseHTML(html: string): ClipboardParagraph[] {
           const cells: RichText = []
           Array.from(row.cells).forEach((cell, index) => {
             if (index) append(cells, '\t', [])
-            const start = output.length
-            flow(cell, { type: 'text' }, inlineMarks(cell, innerMarks), whiteSpace, false, nesting + 1)
-            output.splice(start).forEach((line, i) => {
-              if (i) append(cells, '\n', [])
-              for (const [str, decorations] of line.title) append(cells, str, decorations ?? [])
-            })
+            for (const [str, decorations] of readCell(cell)) append(cells, str, decorations ?? [])
           })
           output.push({ ...shape, title: cells })
         }
@@ -471,11 +524,11 @@ export function canRoundTripRichClipboard(paragraphs: ClipboardParagraph[]): boo
   }
 }
 
-export function readRichClipboard(data: DataTransfer): ClipboardParagraph[] | undefined {
+export function readRichClipboard(data: DataTransfer, interpretMarkdown = false): ClipboardParagraph[] | undefined {
   const html = data.getData('text/html')
   if (html) {
     try {
-      const paragraphs = parseHTML(html)
+      const paragraphs = parseHTML(html, interpretMarkdown)
       if (paragraphs.length) return paragraphs
     } catch (error) {
       if (!(error instanceof RangeError)) throw error

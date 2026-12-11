@@ -1,6 +1,8 @@
 export { inlineFonts, inlineFontFamily, importedFontFamily, isInlineFont, workspaceFontMimeType, MAX_FONT_BYTES, type InlineFontId, type ImportedInlineFontId, type WorkspaceFont } from './inline-fonts.js'
-export { blockTypeByDigit, isBatchConversionSource, isBatchConversionTarget, isValidClipboardParagraphFormat, isValidRichText } from './engine/clipboard-paragraph.js'
+export { isParagraphType, blockTypeByDigit, isBatchConversionSource, isBatchConversionTarget, isValidClipboardParagraphFormat, isValidRichText } from './engine/clipboard-paragraph.js'
 export { createRichTextDraft, sliceRichText } from './engine/rich-text-draft.js'
+export { pastedMarkdownRichText } from './io/markdown-inline.js'
+export { pastedMarkdownTable } from './io/markdown-table.js'
 export { searchHighlights, searchTerms } from './engine/search-query.js'
 export * from './asset-url.js'
 export { WORKSPACE_LINK_SCHEMES, parseWorkspaceLink, requestsNewTab, workspaceLink, type WorkspaceLink, type ResolvedWorkspaceLink } from './workspace-link.js'
@@ -48,4 +50,6 @@ export {
 } from './engine/formula-engine.js'
 export { FORMULA_FUNCTIONS } from './engine/formula-functions.js'
 
-export { audioMimeType, bookmarkBlockUrl, bookmarkTitleUrl, externalLinkUrl, imageMimeType, MAX_CLIPBOARD_IMAGE_PIXELS, MEDIA_FILE_ACCEPT, mediaBlockKind, mediaColumnLayout, pdfBlockDisplay, pdfMimeType, videoMimeType, webBookmarkUrl } from './media.js'
+export { audioMimeType, bookmarkBlockUrl, bookmarkTitleUrl, externalLinkUrl, imageMimeType, MAX_CLIPBOARD_IMAGE_PIXELS, MEDIA_FILE_ACCEPT, mediaBlockKind, mediaColumnLayout, pdfBlockDisplay, pdfMimeType, SVG_CONTENT_POLICY, SVG_MIME_TYPE, videoMimeType, webBookmarkUrl } from './media.js'
+export * from './engine/table-groups.js'
+export * from './engine/sub-item-layout.js'

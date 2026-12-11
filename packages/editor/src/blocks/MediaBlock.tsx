@@ -17,6 +17,7 @@ interface Props {
   onOpen?: () => void
   onDownload?: () => Promise<void>
   onAlignment?: (alignment: MediaAlignment) => void
+  onCopyLinkedImage?: (image: HTMLImageElement) => Promise<void>
   onCopy?: (png: Uint8Array) => Promise<void>
   onCaption?: (caption: string) => Promise<unknown>
   onReplace?: (file: File) => Promise<void>
@@ -25,7 +26,7 @@ interface Props {
 }
 
 export function MediaBlock({ source, title, caption, width, alignment = 'center', video, audio, readOnly,
-  onResize, onOpen, onDownload, onAlignment, onCopy, onCaption, onReplace, accept, onError }: Props) {
+  onResize, onOpen, onDownload, onAlignment, onCopy, onCopyLinkedImage, onCaption, onReplace, accept, onError }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const media = useRef<HTMLElement>(null)
   const image = useRef<HTMLImageElement>(null)
@@ -70,11 +71,19 @@ export function MediaBlock({ source, title, caption, width, alignment = 'center'
     })
   }
 
+  const canCopy = Boolean(onCopy || onCopyLinkedImage) && failedSource !== source
+
   async function copy() {
-    if (!onCopy || !image.current || copying) return
+    if (!canCopy || !image.current || copying) return
     setCopying(true)
     try {
-      await onCopy(await mediaImagePng(image.current, source))
+      const displayed = image.current
+      await displayed.decode()
+      if (displayed.naturalWidth * displayed.naturalHeight > MAX_CLIPBOARD_IMAGE_PIXELS) {
+        throw new Error('图片过大，无法复制到剪贴板。可以下载原文件。')
+      }
+      if (onCopyLinkedImage) await onCopyLinkedImage(displayed)
+      else if (onCopy) await onCopy(await mediaImagePng(source))
     } catch (error) {
       onError?.(error)
     } finally {
@@ -118,16 +127,29 @@ export function MediaBlock({ source, title, caption, width, alignment = 'center'
             <video key={source} src={source} aria-label={title || '视频'} controls playsInline preload="metadata"
               onError={() => setFailedSource(source)} />
           ) : <img key={source} ref={image} src={source} alt={title || '图片'} draggable={false} onDoubleClick={preview}
+            tabIndex={canCopy ? 0 : undefined}
+            onKeyDown={event => {
+              if (!canCopy || event.key.toLowerCase() !== 'c' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+              event.preventDefault()
+              event.stopPropagation()
+              void copy()
+            }}
+            onCopy={event => {
+              if (!canCopy || !window.getSelection()?.isCollapsed) return
+              event.preventDefault()
+              event.stopPropagation()
+              void copy()
+            }}
             onError={() => setFailedSource(source)} />}
-          {(canAlign || (onCopy && !failed) || onDownload || canCaption || replace || preview) && <div className="ln-media-tools" role="group" aria-label="媒体操作">
+          {(canAlign || canCopy || onDownload || canCaption || replace || preview) && <div className="ln-media-tools" role="group" aria-label="媒体操作">
             {canAlign && <MediaAlignmentMenu alignment={alignment} onChange={onAlignment} />}
-            {onCopy && !failed && <button type="button" className="ln-media-tool" aria-label="复制图片" title="复制图片" disabled={copying} onClick={() => { void copy() }}>
+            {canCopy && <button type="button" className="ln-media-tool" aria-label="复制图片" title="复制图片" disabled={copying} onClick={() => { void copy() }}>
               <Copy size={15} aria-hidden />
             </button>}
             {onDownload && <button type="button" className="ln-media-tool" aria-label="下载附件" title="下载原文件" disabled={downloading} onClick={() => { void download() }}>
               <Download size={16} aria-hidden />
             </button>}
-            <MediaActionsMenu accept={accept} hasCaption={Boolean(caption)} onReplace={replace}
+            <MediaActionsMenu accept={accept} hasCaption={Boolean(caption)} onReplace={replace} onCopy={canCopy ? copy : undefined} copying={copying}
               onCaption={canCaption ? () => setEditingCaption(true) : undefined} onPreview={preview} onError={onError} />
           </div>}
           {!readOnly && !failed && !audio && handles.map(direction => (
@@ -253,11 +275,7 @@ function MediaAlignmentMenu({ alignment, onChange }: { alignment: MediaAlignment
   </div>
 }
 
-async function mediaImagePng(displayed: HTMLImageElement, source: string): Promise<Uint8Array> {
-  await displayed.decode()
-  if (displayed.naturalWidth * displayed.naturalHeight > MAX_CLIPBOARD_IMAGE_PIXELS) {
-    throw new Error('图片过大，无法复制到剪贴板。可以下载原文件。')
-  }
+async function mediaImagePng(source: string): Promise<Uint8Array> {
   // Use the stored bytes rather than the displayed size. A blob URL is same-origin for canvas.
   const response = await fetch(source)
   if (!response.ok) throw new Error('无法读取原图片')

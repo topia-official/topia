@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom'
 import type {
   TrashedPage,
+  BlockRecord,
   BlockSubtree,
   BlockSelectionCommand,
   BreadcrumbItem,
@@ -12,6 +13,7 @@ import type {
   WorkspaceSnapshot
 } from '@topia/core'
 import { searchHighlights, searchTerms } from '@topia/core/shared'
+import { TextContextMenu } from './components/TextContextMenu'
 import { UiLanguageProvider } from '@topia/core/ui-language'
 import { isEditorColor, type BlockEditorActions, type BlockPageDrag, type EditorColor } from '@topia/editor'
 import { DatePreferencesProvider, type DatabaseViewport } from '@topia/database'
@@ -28,6 +30,7 @@ import type { SidebarSectionState } from './components/SidebarSections'
 import { TabBar } from './components/TabBar'
 import { TrashDialog } from './components/TrashDialog'
 import { closeTab, MAX_CLOSED_TABS, reopenTab, reorderTabs, type ClosedTab, type TabState } from './utils/tab-session'
+import { applyBlockChange, applyToggleChange, keepNewerToggleRecords } from './utils/toggle-change'
 import { defaultDesktopSettings, DESKTOP_SETTINGS_KEY, readDesktopSettings, type DesktopSettings } from './utils/desktop-settings'
 import {
   applyThemePreference,
@@ -120,7 +123,7 @@ export function App() {
   const appliedPageRead = useRef(0)
   const appliedBreadcrumbRead = useRef(0)
   const [searchMode, setSearchMode] = useState<'current' | 'new' | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState<boolean | 'sharing'>(false)
   const [trashOpen, setTrashOpen] = useState(false)
   const [homeActive, setHomeActive] = useState(false)
   const [moveSource, setMoveSource] = useState<{ id: string; group?: BlockMoveSelection } | null>(null)
@@ -186,6 +189,11 @@ export function App() {
     return { snap, tree }
   }, [])
 
+  const acknowledgeToggle = useCallback((block: BlockRecord) => {
+    // Commit the save response before the optimistic editor state is released.
+    flushSync(() => setActiveSubtree(current => applyToggleChange(current, block)))
+  }, [])
+
   const loadActivePage = useCallback(async (pageId: string | null) => {
     const generation = ++loadGeneration.current
     if (!pageId) {
@@ -195,7 +203,7 @@ export function App() {
       return
     }
     const [subtree, crumbs] = await Promise.all([
-      window.topia.getBlockSubtree(pageId),
+      window.topia.getBlockSubtree(pageId, 'page'),
       window.topia.getBreadcrumbs(pageId).catch(() => [])
     ])
     if (activePageRef.current === pageId && generation > appliedBreadcrumbRead.current) {
@@ -204,7 +212,7 @@ export function App() {
     }
     if (generation !== loadGeneration.current) return
     appliedPageRead.current = generation
-    setActiveSubtree(subtree ?? null)
+    setActiveSubtree(current => keepNewerToggleRecords(subtree ?? null, current))
   }, [])
 
   useEffect(() => {
@@ -215,29 +223,33 @@ export function App() {
     // A format IPC can finish after a tab switch. Never reopen the previous page.
     if (activePageRef.current !== pageId) return
     const generation = ++loadGeneration.current
-    const subtree = await window.topia.getBlockSubtree(pageId)
+    const subtree = await window.topia.getBlockSubtree(pageId, 'page')
     if (activePageRef.current === pageId && generation > appliedPageRead.current) {
       appliedPageRead.current = generation
-      flushSync(() => setActiveSubtree(subtree ?? null))
+      flushSync(() => setActiveSubtree(current => keepNewerToggleRecords(subtree ?? null, current)))
     }
   }, [])
 
   // Reveal collapsed ancestors for this navigation without writing page preferences to disk.
-  const { visibleSubtree, revealedToggleIds } = useMemo(() => {
+  const { visibleSubtree, revealedToggleIds, searchAncestors } = useMemo(() => {
     const revealedToggleIds: string[] = []
-    if (!activeSubtree || activeSubtree.root.id !== searchTarget?.pageId) return { visibleSubtree: activeSubtree, revealedToggleIds }
+    const searchAncestors = new Set<string>()
+    if (!activeSubtree || activeSubtree.root.id !== searchTarget?.pageId) {
+      return { visibleSubtree: activeSubtree, revealedToggleIds, searchAncestors }
+    }
     const blocks = { ...activeSubtree.blocks }
     let node = blocks[searchTarget.blockId]
     const seen = new Set<string>()
     while (node && node.parent_table === 'block' && !seen.has(node.id)) {
       seen.add(node.id)
       node = blocks[node.parent_id]
+      if (node) searchAncestors.add(node.id)
       if (node?.format.toggle_collapsed && !searchTarget.closed?.has(node.id)) {
         blocks[node.id] = { ...node, format: { ...node.format, toggle_collapsed: false } }
         revealedToggleIds.push(node.id)
       }
     }
-    return { visibleSubtree: { ...activeSubtree, blocks }, revealedToggleIds }
+    return { visibleSubtree: { ...activeSubtree, blocks }, revealedToggleIds, searchAncestors }
   }, [activeSubtree, searchTarget])
 
   const editSelectedBlocks = useCallback((pageId: string, ids: string[], command: BlockSelectionCommand, locallyRevealed: string[] = []) => {
@@ -246,12 +258,11 @@ export function App() {
   }, [activeSubtree?.root.id, revealedToggleIds])
 
   const collapseRevealedBlock = useCallback((id: string) => {
-    const saved = activeSubtree?.blocks[id]
-    if (saved?.format.toggle_collapsed && visibleSubtree?.blocks[id]?.format.toggle_collapsed === false) {
-      setSearchTarget(target => target && { ...target, closed: new Set(target.closed).add(id) })
-      return saved
-    }
-  }, [activeSubtree, visibleSubtree])
+    if (!searchAncestors.has(id)) return
+    // A manual collapse takes precedence over the reveal from this navigation.
+    setSearchTarget(target => target && !target.closed?.has(id) ? { ...target, closed: new Set(target.closed).add(id) } : target)
+    if (revealedToggleIds.includes(id)) return activeSubtree?.blocks[id]
+  }, [activeSubtree, revealedToggleIds, searchAncestors])
 
   useEffect(() => {
     if (searchMode || !searchTarget || revealedSearchTarget.current === searchTarget ||
@@ -360,7 +371,16 @@ export function App() {
 
   // Subscribe to real-time workspace changes (including future MCP edits)
   useEffect(() => {
-    return window.topia.onWorkspaceChanged(() => {
+    return window.topia.onWorkspaceChanged(({ toggleChange, blockChange }) => {
+      const single = toggleChange ?? blockChange
+      if (single) {
+        const { block, canUndo, canRedo } = single
+        setActiveSubtree(current => (toggleChange ? applyToggleChange(current, block) : applyBlockChange(current, block)))
+        setSnapshot(current => current && (current.canUndo !== canUndo || current.canRedo !== canRedo)
+          ? { ...current, canUndo, canRedo }
+          : current)
+        return
+      }
       void loadWorkspaceMeta()
       if (activePageId) {
         void loadActivePage(activePageId)
@@ -652,6 +672,7 @@ export function App() {
 
   return (
     <UiLanguageProvider value={desktopSettings.language}>
+    <TextContextMenu />
     <CssSnippetsHost />
     <PluginsHost />
     <DatePreferencesProvider value={desktopSettings.dates}>
@@ -730,7 +751,9 @@ export function App() {
           />
         ) : (
           <PageWorkspace
+            workspacePath={snapshot?.workspacePath ?? ''}
             ref={pageWorkspace}
+            onShareSettings={() => setSettingsOpen('sharing')}
             tabId={activeTabId}
             recordPeekWidth={recordPeekWidth}
             onResizeRecordPeek={setRecordPeekWidth}
@@ -746,6 +769,7 @@ export function App() {
             writingSelections={writingSelections.current}
             restoreEditorFocus={restoreEditorFocus}
             onCollapseRevealedBlock={collapseRevealedBlock}
+            onToggleSaved={acknowledgeToggle}
             searchBlockId={searchTarget?.pageId === activePageId ? searchTarget?.blockId : undefined}
             subtree={visibleSubtree?.root.id === activePageId ? visibleSubtree : null}
             editSelectedBlocks={editSelectedBlocks}
@@ -801,7 +825,8 @@ export function App() {
       />
 
       <SettingsDialog
-        open={settingsOpen && hydrated}
+        open={Boolean(settingsOpen) && hydrated}
+        initialSection={settingsOpen === 'sharing' ? 'sharing' : undefined}
         space={snapshot?.spaces[0]}
         workspacePath={snapshot?.workspacePath ?? ''}
         settings={desktopSettings}

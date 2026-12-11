@@ -1,8 +1,8 @@
 import {
-  HEADING_TYPES, TOGGLE_HEADING_TYPES, richTextToPlainText,
-  type BlockRecord, type BlockType, type TopiaEngine
+  HEADING_TYPES, TOGGLE_HEADING_TYPES, plainTextToRichText,
+  type BlockRecord, type BlockType, type RichText, type TopiaEngine
 } from '@topia/core'
-import { createRichTextDraft } from '@topia/core/shared'
+import { createRichTextDraft, isParagraphType, pastedMarkdownRichText } from '@topia/core/shared'
 import type { McpToolDefinition } from './tools.js'
 
 const insertTypes = [
@@ -11,7 +11,7 @@ const insertTypes = [
 ] as const satisfies readonly BlockType[]
 
 const id = { type: 'string', minLength: 1 }
-const text = { type: 'string' }
+const text = { type: 'string', description: 'Paragraph text supports inline Markdown such as **bold**. Code and equations are literal.' }
 const version = { type: 'integer', minimum: 0, description: 'Version at this operation. Guards the parent for insert, or the edited block for update and move.' }
 const position = {
   parentId: { ...id, description: 'Destination block. Append a child if neither sibling anchor is supplied.' },
@@ -73,6 +73,21 @@ function placement(engine: TopiaEngine, parent: BlockRecord, edit: Record<string
   return beforeId !== undefined ? { beforeId: anchor.id } : { afterId: anchor.id }
 }
 
+export function blockText(type: BlockType, text: string, previous?: RichText): RichText {
+  const runs = previous ? createRichTextDraft(previous).update(text) : plainTextToRichText(text)
+  if (!isParagraphType(type)) return runs
+  return runs.flatMap((run): RichText => {
+    const [source, marks] = run
+    if (marks?.some(([kind]) => kind === 'c' || kind === 'p' || kind === 'd')) return [run]
+    const parsed = pastedMarkdownRichText(source)
+    if (!parsed) return [run]
+    if (!marks?.length) return parsed
+    return parsed.map(([value, added = []]) => [
+      value, [...marks.filter(([kind]) => !added.some(([other]) => kind === other)), ...added]
+    ])
+  })
+}
+
 function applyEdit(engine: TopiaEngine, raw: unknown): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Expected an edit operation')
   const edit = raw as Record<string, unknown>
@@ -90,7 +105,9 @@ function applyEdit(engine: TopiaEngine, raw: unknown): string {
     if (!blockType) throw new Error('Unsupported insert block type')
     if (edit.text !== undefined && typeof edit.text !== 'string') throw new Error('Expected string text')
     return engine.createBlock({
-      parentId: parent.id, type: blockType, title: edit.text, ...placement(engine, parent, edit), author: 'mcp'
+      parentId: parent.id, type: blockType,
+      properties: edit.text === undefined ? undefined : { title: blockText(blockType, edit.text) },
+      ...placement(engine, parent, edit), author: 'mcp'
     }).id
   }
 
@@ -98,8 +115,9 @@ function applyEdit(engine: TopiaEngine, raw: unknown): string {
   checkVersion(block, edit.expectedVersion)
   if (op === 'update') {
     if (typeof edit.text !== 'string') throw new Error('Expected string text')
-    if (richTextToPlainText(block.properties.title) !== edit.text) {
-      const title = createRichTextDraft(block.properties.title).update(edit.text)
+    const previous = block.properties.title ?? []
+    const title = blockText(block.type, edit.text, previous)
+    if (JSON.stringify(title) !== JSON.stringify(previous)) {
       engine.updateBlockProperties(block.id, { title }, 'mcp')
     }
   } else {

@@ -399,6 +399,48 @@ module.exports = async function mediaAndLinks({ command, evaluate, until, point,
       tree.blocks[tree.root.content[tree.root.content.indexOf(${q(anchor)}) + 1]]?.type === ${q(query)})`)
   }
 
+  const svgBytes = [...Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 32" width="48" height="32"><rect width="48" height="32" fill="royalblue"/></svg>')]
+  await chooseMedia('image', '矢量图.svg', svgBytes, '.svg')
+  const svg = el('img[alt="矢量图.svg"]')
+  await until(`${svg}?.complete && ${svg}.naturalWidth === 48 && ${svg}.naturalHeight === 32`)
+  const svgHeaders = await evaluate(`fetch(${svg}.src).then(response =>
+    ['content-type','content-security-policy'].map(name => response.headers.get(name)))`)
+  assert.equal(svgHeaders[0], 'image/svg+xml')
+  assert.ok(svgHeaders[1].includes('sandbox'))
+
+  const pasteAnchor = await evaluate(`window.topia.createBlock({parentId:${q(data.page)}, type:'text'}).then(b => b.id)`)
+  await press(el(block(pasteAnchor) + ' .ln-pm-editor'))
+  await evaluate(`(() => {
+    const data = new DataTransfer()
+    data.items.add(new File([Uint8Array.from(${q(svgBytes)})], '粘贴.svg'))
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}))
+  })()`)
+  await until(`window.topia.getBlockSubtree(${q(data.page)}).then(tree => {
+    const block = tree.blocks[tree.root.content[tree.root.content.indexOf(${q(pasteAnchor)}) + 1]]
+    return block?.type === 'image' && block.format.display_source === ${svg}.getAttribute('src')
+  })`)
+
+  const svgHTML = '<img src="data:image/svg+xml;base64,' + Buffer.from(svgBytes).toString('base64') + '">'
+  const embeddedAnchor = await evaluate(`window.topia.createBlock({parentId:${q(data.page)}, type:'text'}).then(b => b.id)`)
+  const embeddedEditor = el(block(embeddedAnchor) + ' .ln-pm-editor')
+  await press(embeddedEditor)
+  await evaluate(`(() => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/html', ${q(svgHTML)})
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:transfer}))
+  })()`)
+  await until(`window.topia.getBlockSubtree(${q(data.page)}).then(tree => {
+    const block = tree.blocks[tree.root.content[tree.root.content.indexOf(${q(embeddedAnchor)}) + 1]]
+    return block?.type === 'image' && block.format.display_source === ${svg}.getAttribute('src')
+  })`)
+  await until(`document.querySelector('img[alt="Image.svg"]')?.naturalWidth === 48`)
+
+  const dropMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="12"><rect width="22" height="12"/></svg>'
+  const dropPoint = await point(embeddedEditor)
+  const browserDrop = { items: [{ mimeType: 'text/html', data: dropMarkup }], dragOperationsMask: 1 }
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await command('Input.dispatchDragEvent', { type, ...dropPoint, data: browserDrop })
+  await until('Array.from(document.querySelectorAll(\'img[alt="Image.svg"]\')).some(image => image.naturalWidth === 22 && image.naturalHeight === 12)')
+
   await chooseMedia('pdf', '两页.pdf', [...Buffer.from(twoPagePdf())], '.pdf')
   const pdf = el('[data-pdf-preview][aria-label="两页.pdf"]')
   await until(`Boolean(${pdf})`)

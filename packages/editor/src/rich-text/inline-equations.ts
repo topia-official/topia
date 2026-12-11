@@ -1,7 +1,7 @@
 import katex from 'katex'
-import type { Node } from 'prosemirror-model'
+import type { DOMSerializer, Node } from 'prosemirror-model'
 import { Plugin, PluginKey, TextSelection } from 'prosemirror-state'
-import { Decoration, DecorationSet } from 'prosemirror-view'
+import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view'
 
 interface InlineEquation {
   from: number
@@ -64,6 +64,44 @@ function equationsIn(doc: Node): InlineEquation[] {
   })
   finish()
   return equations
+}
+
+function renderInlineEquation(document: Document, { from, latex }: InlineEquation): HTMLSpanElement {
+  const element = document.createElement('span')
+  element.className = 'ln-inline-equation'
+  element.dataset.lnEquationStart = String(from)
+  katex.render(latex, element, { throwOnError: false, trust: false, maxSize: 10 })
+  return element
+}
+
+export function editEquationOnActivation(view: EditorView, event?: Event): void {
+  if (!(event instanceof MouseEvent) || event.type !== 'pointerdown' || event.button !== 0 ||
+      event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !view.editable ||
+      !(event.target instanceof Element)) return
+  const from = event.target.closest<HTMLElement>('[data-ln-equation-start]')?.dataset.lnEquationStart
+  const span = key.getState(view.state)?.equations.find(equation => equation.from === Number(from))
+  if (!span) return
+  // Mounting the editor replaces the clicked preview before its mousedown.
+  event.preventDefault()
+  event.stopPropagation()
+  editEquation(view, span.from)
+}
+
+function editEquation(view: EditorView, from: number) {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from + 1)))
+  view.focus()
+}
+
+export function serializeInlineEquationPreview(doc: Node, serializer: DOMSerializer, document: Document): DocumentFragment {
+  const output = document.createDocumentFragment()
+  let from = 0
+  for (const equation of equationsIn(doc)) {
+    serializer.serializeFragment(doc.content.cut(from, equation.from), { document }, output)
+    output.append(renderInlineEquation(document, equation))
+    from = equation.to
+  }
+  serializer.serializeFragment(doc.content.cut(from), { document }, output)
+  return output
 }
 
 interface InlineEquationState {
@@ -136,17 +174,13 @@ export function inlineEquationPreview(): Plugin<InlineEquationState> {
             Decoration.inline(from, to, { nodeName: 'span', class: 'ln-inline-equation-source', 'aria-hidden': 'true' })
           )
           decorations.push(Decoration.widget(from, (view, getPos) => {
-            const element = view.dom.ownerDocument.createElement('span')
-            element.className = 'ln-inline-equation'
-            element.dataset.lnEquationStart = String(from)
-            katex.render(latex, element, { throwOnError: false, trust: false, maxSize: 10 })
+            const element = renderInlineEquation(view.dom.ownerDocument, { from, to, latex })
             element.addEventListener('mousedown', event => {
               const start = getPos()
               if (event.button !== 0 || event.shiftKey || !view.editable || view.composing || start === undefined) return
               event.preventDefault()
               event.stopPropagation()
-              view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start + 1)))
-              view.focus()
+              editEquation(view, start)
             })
             return element
           }, { key: 'equation:' + from + ':' + latex, side: 1 }))

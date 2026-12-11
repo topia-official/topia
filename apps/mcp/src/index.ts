@@ -16,7 +16,7 @@ const engine = new TopiaEngine({ workspaceDir })
 const server = new Server(
   {
     name: 'topia-mcp',
-    version: '0.1.0'
+    version: '0.2.0'
   },
   {
     capabilities: {

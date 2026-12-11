@@ -108,6 +108,10 @@ body,
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
+[data-column-list]:not(:has([data-block-row])) {
+  display: none;
+}
+
 [data-media-columns] {
   container: media-row / inline-size;
   flex-wrap: wrap;
@@ -1072,4 +1076,20 @@ dialog.topia-dialog::backdrop {
 
 ::highlight(ln-font-selection) {
   background-color: color-mix(in srgb, var(--accent-blue) 24%, transparent);
+}
+
+/* Viewport layout/paint skipping for heavy long pages (e.g., 1,000+ blocks & 70+ tables) */
+[data-top-block] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
+[data-simple-table] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+[data-top-block]:focus-within,
+[data-simple-table]:focus-within {
+  content-visibility: visible;
 }

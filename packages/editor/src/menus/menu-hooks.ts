@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from 'rea
 import { registerDismissibleLayer } from '@topia/core/overlay'
 
 export type MenuAnchor = () => DOMRect
-type Placement = 'below' | 'above' | 'left' | 'right'
+type Placement = 'below' | 'above' | 'left' | 'right' | 'pointer'
 type DismissReason = 'outside' | 'escape'
 
 export function selectionScrollPane(owner?: HTMLElement | null): HTMLElement | undefined {
@@ -18,7 +18,9 @@ export function useMenuPosition<T extends HTMLElement>(anchor: MenuAnchor, place
   const update = (): void => {
     const panel = ref.current
     if (!panel) return
-    const gap = 5, margin = 8
+    const atPointer = placement === 'pointer'
+    const gap = atPointer ? 1 : 5
+    const margin = atPointer ? 2 : 8
     const pane = boundary?.getBoundingClientRect()
     const left = Math.max(0, pane?.left ?? 0)
     const top = Math.max(0, pane?.top ?? 0)
@@ -35,7 +37,7 @@ export function useMenuPosition<T extends HTMLElement>(anchor: MenuAnchor, place
     const preferredHeight = Math.min(heightLimit ?? available, panel.scrollHeight + 2)
     const above = Math.max(0, anchorTop - gap - margin - top)
     const below = Math.max(0, bottom - margin - anchorBottom - gap)
-    const vertical = placement === 'above' || placement === 'below'
+    const vertical = atPointer || placement === 'above' || placement === 'below'
     const openAbove = placement === 'above'
       ? above >= preferredHeight || above > below
       : below < preferredHeight && above > below
@@ -47,7 +49,7 @@ export function useMenuPosition<T extends HTMLElement>(anchor: MenuAnchor, place
     const openLeft = placement === 'left'
       ? leftSpace >= size.width || leftSpace > rightSpace
       : rightSpace < size.width && leftSpace > rightSpace
-    const x = vertical
+    const x = atPointer ? (openLeft ? r.left - gap - size.width : r.right + gap) : vertical
       ? placement === 'above' ? r.left + (r.width - size.width) / 2 : r.left
       : openLeft ? r.left - gap - size.width : r.right + gap
     const y = vertical ? openAbove ? anchorTop - gap - size.height : anchorBottom + gap : anchorTop

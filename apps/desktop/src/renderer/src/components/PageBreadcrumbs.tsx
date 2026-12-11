@@ -1,7 +1,7 @@
 import { useUiText } from '@topia/core/ui-language'
 import { PageIcon } from '@topia/core/page-icon'
-import { useId, useRef, useState } from 'react'
-import { ChevronRight, Ellipsis, Lock } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronRight, Ellipsis, Globe, Lock } from 'lucide-react'
 import { PropertyPopover } from '@topia/database'
 import { requestsNewTab, richTextToPlainText, type BlockRecord, type BreadcrumbItem } from '@topia/core/shared'
 
@@ -17,6 +17,42 @@ function CrumbTitle({ item }: { item: BreadcrumbItem }) {
     {item.icon && <span className="shrink-0" aria-hidden><PageIcon value={item.icon} /></span>}
     <span className="min-w-0 truncate">{item.title}</span>
   </>
+}
+
+function PageShareBadge({ pageId }: { pageId: string }) {
+  const t = useUiText()
+  const [visibility, setVisibility] = useState<'private' | 'shared' | 'expired'>()
+  useEffect(() => {
+    let generation = 0
+    let timeout: number | undefined
+    async function refresh() {
+      const current = ++generation
+      window.clearTimeout(timeout)
+      try {
+        const status = await window.topia.getPageShareStatus(pageId)
+        if (current !== generation) return
+        const remaining = status.expiresAt === undefined ? Infinity : status.expiresAt - Date.now()
+        if (!status.url) setVisibility('private')
+        else if (remaining <= 0) setVisibility('expired')
+        else {
+          setVisibility('shared')
+          if (Number.isFinite(remaining)) timeout = window.setTimeout(refresh, Math.min(remaining, 2147483647))
+        }
+      } catch {
+        if (current === generation) setVisibility(undefined)
+      }
+    }
+    const unsubscribe = window.topia.onPageShareChanged(id => { if (id === pageId) void refresh() })
+    void refresh()
+    return () => { generation++; window.clearTimeout(timeout); unsubscribe() }
+  }, [pageId])
+
+  if (!visibility) return null
+  return <span data-page-share-state={visibility} title={t('本页的网页分享链接状态', 'Web sharing status for this page')}
+    className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--text-muted)]">
+    {visibility === 'shared' ? <Globe size={11} aria-hidden /> : <Lock size={11} aria-hidden />}
+    {visibility === 'shared' ? t('已分享', 'Shared') : visibility === 'expired' ? t('已过期', 'Expired') : t('私有', 'Private')}
+  </span>
 }
 
 export function PageBreadcrumbs({ page, path, compact = false, onNavigate }: Props) {
@@ -74,8 +110,9 @@ export function PageBreadcrumbs({ page, path, compact = false, onNavigate }: Pro
         </span>
       </li>
     </ol>
-    {!compact && <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--text-muted)]">
-      <Lock size={11} aria-hidden /> {page.format.page_locked ? t('已锁定', 'Locked', true) : t('私有', 'Private', true)}
+    {!compact && <PageShareBadge key={page.id} pageId={page.id} />}
+    {!compact && page.format.page_locked && <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--text-muted)]">
+      <Lock size={11} aria-hidden /> {t('已锁定', 'Locked')}
     </span>}
   </nav>
 }

@@ -99,6 +99,15 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
     icon: Type
   },
   {
+    id: 'table',
+    group: 'Basic blocks',
+    type: 'table',
+    label: 'Table',
+    description: '简单表格，按行列输入内容',
+    keywords: ['table', 'simple table', '简单表格', '表格'],
+    icon: Table2
+  },
+  {
     id: 'header',
     group: 'Basic blocks',
     type: 'header',
@@ -303,15 +312,6 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
     icon: FilePlus2
   },
   {
-    id: 'table',
-    group: 'Basic blocks',
-    type: 'table',
-    label: 'Table',
-    description: '简单表格，按行列输入内容',
-    keywords: ['table', 'simple table', '简单表格', '表格'],
-    icon: Table2
-  },
-  {
     id: 'inline_db_table',
     group: 'Database & Media',
     type: 'inline_db_table',
@@ -371,7 +371,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
     type: 'table_of_contents',
     label: 'Table of contents',
     description: '自动生成本页大纲目录',
-    keywords: ['toc', 'outline', '目录', '大纲'],
+    keywords: ['table', 'toc', 'outline', '目录', '大纲'],
     icon: ListTree
   },
   {
@@ -404,6 +404,12 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   {
     id: 'upload_pdf', group: 'Database & Media', type: 'upload_pdf', label: 'PDF',
     description: '在页面内预览本地 PDF', keywords: ['pdf', '文档'], icon: FileText
+  },
+  {
+    id: 'html', group: 'Database & Media', type: 'html', label: 'HTML',
+    description: '可折叠的交互式 HTML 预览卡片（支持全屏）',
+    keywords: ['html', 'htm', 'widget', 'iframe', 'web', '网页', '交互', '可视化', '动画'],
+    icon: Code2
   },
   {
     id: 'bookmark', group: 'Database & Media', type: 'bookmark', label: 'Web bookmark',

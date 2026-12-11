@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Reac
 import { createPortal } from 'react-dom'
 import { ImagePlus, Smile } from 'lucide-react'
 import { registerDismissibleLayer } from '@topia/core/overlay'
-import { createRichTextDraft, richTextToPlainText, type BlockRecord } from '@topia/core/shared'
+import { createRichTextDraft, imageMimeType, MEDIA_FILE_ACCEPT, richTextToPlainText, type BlockRecord } from '@topia/core/shared'
 import { PageIcon } from '@topia/core/page-icon'
 const PageIconPicker = lazy(() => import('./PageIconPicker'))
 
@@ -112,7 +112,7 @@ export function PageHeader({ page, coverHost, compact = false, focusBody, childr
   async function uploadCover(file: File) {
     const asset = await window.topia.uploadAsset({
       filename: file.name,
-      mimeType: file.type || 'image/png',
+      mimeType: imageMimeType(file.name, file.type) ?? 'image/png',
       bytes: Array.from(new Uint8Array(await file.arrayBuffer()))
     })
     await window.topia.updateBlockFormat(page.id, { page_cover: `topia-asset://${asset.id}` })
@@ -176,7 +176,7 @@ export function PageHeader({ page, coverHost, compact = false, focusBody, childr
               )}
             </div>
           )}
-          <input ref={upload} hidden type="file" accept="image/*" onChange={e => {
+          <input ref={upload} hidden type="file" accept={MEDIA_FILE_ACCEPT.image} onChange={e => {
             const file = e.currentTarget.files?.[0]
             e.currentTarget.value = ''
             if (file) void uploadCover(file)

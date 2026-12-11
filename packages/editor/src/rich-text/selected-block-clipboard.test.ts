@@ -159,7 +159,7 @@ describe('selected whole blocks', () => {
     expect(readRichClipboard(data)).toMatchObject([{ type: 'table', table: { rows: [[{ value: [['second']] }, { value: [['first']] }]] } }])
   })
 
-  it('carries structured tables inside mixed selections and downgrades altered HTML without using stale metadata', () => {
+  it('carries structured tables inside mixed selections and reads altered HTML without using stale metadata', () => {
     const table = block('table', 'table', 'root', ['row'])
     table.properties = {}
     table.format = { table_block_column_order: ['left', 'right'], table_block_header_row: true, table_block_column_widths: { right: 210 } }
@@ -177,8 +177,9 @@ describe('selected whole blocks', () => {
     } }])
     const html = data.getData('text/html').replace('>右格<', '>外部修改<')
     data.setData('text/html', html)
-    expect(readRichClipboard(data)?.map(item => item.type)).toEqual(['text', 'text'])
-    expect(readRichClipboard(data)?.[1].title.flat().join('')).toContain('外部修改')
+    expect(readRichClipboard(data)).toMatchObject([{ type: 'text' }, { type: 'table', table: {
+      columns: [{}, {}], rows: [[{ value: [['折行\n文本', [['b']]]] }, { value: [['外部修改']] }]]
+    } }])
     row.properties.dormant = [['不能无损剪切']]
     expect(canCutSelectedBlocksLosslessly(ids, source, stored)).toBe(false)
   })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { EditorState, TextSelection } from 'prosemirror-state'
 import { richTextSchema as schema } from './schema.js'
-import { inlineMarkdownTransaction } from './inline-markdown.js'
+import { inlineMarkdownPaste, inlineMarkdownTransaction } from './inline-markdown.js'
 
 describe('typed inline Markdown', () => {
   const formatted = (literal: string) => {
@@ -28,6 +28,31 @@ describe('typed inline Markdown', () => {
     expect(result.doc.firstChild?.marks.map(m=>m.type.name)).toEqual(['bold','italic','link'])
     expect(result.selection.head).toBe(2)
     expect(result.storedMarks).toEqual([bold])
+  })
+  it('supports underscores and combined emphasis without consuming an incomplete or literal marker', () => {
+    for (const [text, marks] of [
+      ['_文字_', ['italic']], ['__文字__', ['bold']], ['***文字***', ['bold', 'italic']],
+      ['___文字___', ['bold', 'italic']]
+    ] as const) {
+      const result = formatted(text)!
+      expect(result.doc.textContent).toBe('文字')
+      expect(result.doc.firstChild?.marks.map(mark => mark.type.name)).toEqual(marks)
+    }
+    for (const literal of ['***字**', '___字__', 'snake_case_', '** **', '_ 字 _']) {
+      expect(formatted(literal)).toBeUndefined()
+    }
+  })
+
+  it('formats several spans in a paste, preserves text and leaves the caret outside the final mark', () => {
+    const state = EditorState.create({ schema })
+    const tr = inlineMarkdownPaste(state, '**标题** 和 _说明_ [链接](https://example.org) 末尾')!
+    expect(tr.doc.textContent).toBe('标题 和 说明 链接 末尾')
+    expect(tr.doc.children.filter(node => node.marks.length).map(node => [node.text, node.marks[0].type.name]))
+      .toEqual([['标题', 'bold'], ['说明', 'italic'], ['链接', 'link']])
+    expect(tr.selection.head).toBe(tr.doc.content.size)
+    expect(tr.storedMarks).toEqual([])
+    expect(inlineMarkdownPaste(state, '[不可用](javascript:alert(1))')).toBeUndefined()
+    expect(inlineMarkdownPaste(state.apply(state.tr.addStoredMark(schema.marks.code.create())), '**literal**')).toBeUndefined()
   })
   it('keeps code spans literal and never pairs delimiters across a hard break', () => {
     for (const doc of [

@@ -1,8 +1,9 @@
+import { activateNow, updateEditorPreview, activateOnInteract } from '../rich-text/deferred-editor.js'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { baseKeymap, toggleMark } from 'prosemirror-commands'
 import { history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
-import { EditorState, TextSelection } from 'prosemirror-state'
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
 import { parseWorkspaceLink, requestsNewTab, type BlockRecord, type RichText, type SimpleTableAlignment } from '@topia/core/shared'
 import { SelectionLinkMenu } from '../menus/BubbleMenu.js'
@@ -12,6 +13,8 @@ import { externalLinkAt, pastedLinkTarget, pasteWorkspaceLink, workspaceLinkAt, 
 import { richTextSchema } from '../rich-text/schema.js'
 import { editorSelection, selectionOffsets, type TextSelectionSnapshot } from '../rich-text/selection-snapshot.js'
 import { docToRichText, richTextToDoc } from '../rich-text/serializer.js'
+import { inlineMarkdownPaste, inlineMarkdownTransaction } from '../rich-text/inline-markdown.js'
+import { editEquationOnActivation, inlineEquationPreview } from '../rich-text/inline-equations.js'
 
 export const SIMPLE_TABLE_TEXT = '[data-simple-table-text]'
 const views = new WeakMap<Element, EditorView>()
@@ -28,6 +31,7 @@ export function simpleTableText(element: Element | null): string | undefined {
 }
 
 export function focusSimpleTableTextEnd(element: Element | null) {
+  activateNow(element)
   const view = element && views.get(element)
   if (!view) return
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, view.state.doc.content.size)))
@@ -35,6 +39,7 @@ export function focusSimpleTableTextEnd(element: Element | null) {
 }
 
 export function snapshotTableSelection(element: Element): TextSelectionSnapshot | undefined {
+  activateNow(element)
   const view = views.get(element)
   const text = simpleTableText(element)
   if (!view || view.composing || text === undefined) return
@@ -42,6 +47,7 @@ export function snapshotTableSelection(element: Element): TextSelectionSnapshot 
 }
 
 export function restoreTableSelection(element: HTMLElement, selection: TextSelectionSnapshot): boolean {
+  activateNow(element)
   const view = views.get(element)
   const text = simpleTableText(element)
   if (!view || text === undefined) return false
@@ -83,17 +89,17 @@ export function SimpleTableText(props: Props) {
     href: string; anchor: () => DOMRect; submit: (href: string) => void; restore: () => void
   } | null>(null)
 
-  useLayoutEffect(() => {
-    const element = mount.current!
+  function mountEditor(element: HTMLElement, event?: Event) {
     let emitted = richTextToDoc(latest.current.value)
     let version = latest.current.version
     let synchronizedVersion = version
     const inFlight = new Set<Promise<unknown>>()
     let composing = false
+    let compositionBase: EditorState | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     const documentIsDirty = () => !view.state.doc.eq(emitted)
     const isComposing = (): boolean => composing || view.composing
-    const plugins = [history(), keymap({
+    const plugins = [history(), inlineEquationPreview(), keymap({
       'Mod-b': toggleMark(richTextSchema.marks.bold),
       'Mod-i': toggleMark(richTextSchema.marks.italic),
       'Mod-u': toggleMark(richTextSchema.marks.underline),
@@ -102,8 +108,11 @@ export function SimpleTableText(props: Props) {
       Backspace: (_state, _dispatch, editor) => !!editor && !isComposing() && deletePageMention(editor, 'backward', commit),
       Delete: (_state, _dispatch, editor) => !!editor && !isComposing() && deletePageMention(editor, 'forward', commit),
       'Mod-z': (state, dispatch) => stepHistory('onUndo') || undo(state, dispatch),
+      'Ctrl-z': (state, dispatch) => stepHistory('onUndo') || undo(state, dispatch),
       'Mod-Shift-z': (state, dispatch) => stepHistory('onRedo') || redo(state, dispatch),
+      'Ctrl-Shift-z': (state, dispatch) => stepHistory('onRedo') || redo(state, dispatch),
       'Mod-y': (state, dispatch) => stepHistory('onRedo') || redo(state, dispatch),
+      'Ctrl-y': (state, dispatch) => stepHistory('onRedo') || redo(state, dispatch),
       'Shift-Enter': (state, dispatch) => {
         dispatch?.(state.tr.replaceSelectionWith(richTextSchema.nodes.hard_break.create()).scrollIntoView())
         return true
@@ -145,6 +154,15 @@ export function SimpleTableText(props: Props) {
     function schedule() {
       clearTimeout(timer)
       timer = setTimeout(commit, 250)
+    }
+
+    function applyInlineMarkdown(input?: Transaction) {
+      if (latest.current.readOnly) return
+      const formatted = inlineMarkdownTransaction(view.state, input)
+      if (!formatted) return
+      commit()
+      view.updateState(view.state.apply(formatted))
+      commit()
     }
 
     function stepHistory(key: 'onUndo' | 'onRedo') {
@@ -221,7 +239,9 @@ export function SimpleTableText(props: Props) {
       editable: () => !latest.current.readOnly,
       dispatchTransaction(tr) {
         view.updateState(view.state.apply(tr))
-        if (tr.docChanged && !isComposing()) schedule()
+        if (!tr.docChanged || isComposing()) return
+        if (!tr.getMeta('paste')) applyInlineMarkdown(tr)
+        schedule()
       },
       handlePaste(_view, event) {
         if (latest.current.readOnly || isComposing() || !event.clipboardData) return true
@@ -239,9 +259,14 @@ export function SimpleTableText(props: Props) {
           applyLink(from, to, href)
           return true
         }
-        const paragraphs = !plain && clip.types.includes('text/html') ? readRichClipboard(clip) : undefined
+        const paragraphs = !plain && clip.types.includes('text/html') ? readRichClipboard(clip, true) : undefined
+        const markdown = !plain && !clip.types.includes('text/html') && inlineMarkdownPaste(view.state, text)
+        if (markdown) {
+          view.dispatch(markdown.setMeta('paste', true).scrollIntoView())
+          return true
+        }
         if (!paragraphs && text && !text.includes('\n')) {
-          view.dispatch(view.state.tr.insertText(text).scrollIntoView())
+          view.dispatch(view.state.tr.insertText(text).setMeta('paste', true).scrollIntoView())
           return true
         }
         const value: RichText = []
@@ -252,7 +277,7 @@ export function SimpleTableText(props: Props) {
           })
         } else if (text) value.push([text])
         if (value.length || paragraphs?.length) {
-          view.dispatch(view.state.tr.replaceWith(from, to, richTextToDoc(value).content).scrollIntoView())
+          view.dispatch(view.state.tr.replaceWith(from, to, richTextToDoc(value).content).setMeta('paste', true).scrollIntoView())
         }
         return true
       },
@@ -263,8 +288,23 @@ export function SimpleTableText(props: Props) {
           latest.current.navigate(event, element)
           return event.defaultPrevented
         },
-        compositionstart() { commit(); composing = true; return false },
-        compositionend() { composing = false; schedule(); return false },
+        compositionstart() {
+          commit()
+          compositionBase = view.state
+          composing = true
+          return false
+        },
+        compositionend() {
+          composing = false
+          const base = compositionBase
+          requestAnimationFrame(() => {
+            if (view.isDestroyed || isComposing() || compositionBase !== base) return
+            compositionBase = undefined
+            if (base && !view.state.doc.eq(base.doc) && !inlineMarkdownTransaction(base)) applyInlineMarkdown()
+            schedule()
+          })
+          return false
+        },
         focus() {
           win?.addEventListener('topia:edit-selection-link', editSelectionLink)
           latest.current.onFocus()
@@ -290,6 +330,7 @@ export function SimpleTableText(props: Props) {
     })
     element.addEventListener('topia:flush-edit', commit)
     update.current = sync
+    editEquationOnActivation(view, event)
     return () => {
       element.removeEventListener('topia:flush-edit', commit)
       win?.removeEventListener('topia:edit-selection-link', editSelectionLink)
@@ -299,15 +340,23 @@ export function SimpleTableText(props: Props) {
       update.current = undefined
       view.destroy()
     }
+  }
+
+  useLayoutEffect(() => {
+    const element = mount.current!
+    return activateOnInteract(element, event => mountEditor(element, event))
   }, [])
 
-  useLayoutEffect(() => { update.current?.() }, [props.value, props.version])
+  useLayoutEffect(() => {
+    if (update.current) update.current()
+    else updateEditorPreview(mount.current!, props.value)
+  }, [props.value, props.version])
   useLayoutEffect(() => {
     views.get(mount.current!)?.setProps({ editable: () => !latest.current.readOnly })
   }, [props.readOnly])
 
   return <>
-    <div ref={mount} data-simple-table-text="" role="textbox" tabIndex={0} aria-label={props.label}
+    <div ref={mount} data-simple-table-text="" data-page-find-text="" role="textbox" tabIndex={0} aria-label={props.label}
       aria-multiline="true" aria-readonly={props.readOnly || undefined} style={{ textAlign: props.alignment }}
       className="selectable-text min-h-8 w-full cursor-text py-1.5 pr-6 pl-2.5 text-[14px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-inherit outline-none" />
     {linkMenu && !props.readOnly && <SelectionLinkMenu href={linkMenu.href} anchor={linkMenu.anchor}

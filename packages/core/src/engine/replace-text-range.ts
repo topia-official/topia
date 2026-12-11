@@ -7,6 +7,7 @@ import { pasteParagraphs } from './paste-paragraphs.js'
 import { sliceRichText } from './rich-text-draft.js'
 import { isParagraphType, validateClipboard } from './clipboard-paragraph.js'
 import { createClipboardTableBlocks } from './clipboard-table-blocks.js'
+import { pastedMarkdownRichText } from '../io/markdown-inline.js'
 
 interface Paragraph {
   type: BlockType
@@ -19,7 +20,12 @@ interface Paragraph {
 
 export function normalizePaste(input: string | ClipboardParagraph[]): Paragraph[] {
   if (typeof input === 'string') {
-    return pasteParagraphs(input).map(({ text, type, checked }) => ({ title: plainTextToRichText(text), type, checked }))
+    const paragraphs = pasteParagraphs(input)
+    return paragraphs.map(({ text, type, checked }) => ({
+      title: (paragraphs.length > 1 ? pastedMarkdownRichText(text) : undefined) ?? plainTextToRichText(text),
+      type,
+      checked
+    }))
   }
   validateClipboard(input)
   return input.slice()

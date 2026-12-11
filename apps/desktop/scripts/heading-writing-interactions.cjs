@@ -265,4 +265,64 @@ module.exports = async function headingWritingInteractions({command, evaluate, u
   await until(field + ' && document.activeElement === ' + field)
   await insert('代码输入')
   await until(persisted(code) + '.then(([type,title]) => type==="code" && title==="代码输入")')
+
+  const pasteMarkdown = text => evaluate(`(() => {
+    const data = new DataTransfer()
+    data.setData('text/plain', ${JSON.stringify(text)})
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}))
+  })()`)
+  const inlinePaste = await createBlock('text')
+  await focus(inlinePaste)
+  await pasteMarkdown('**粗体** 和 _斜体_ 放在同一行')
+  await check(inlinePaste, 'text', '粗体 和 斜体 放在同一行')
+  await until(`${editor(inlinePaste)}.querySelector('strong')?.textContent === '粗体' &&
+    ${editor(inlinePaste)}.querySelector('em')?.textContent === '斜体'`)
+
+  const typedBold = await createBlock('text')
+  await focus(typedBold)
+  await printable('*', 'Digit8', 56, 8)
+  await printable('*', 'Digit8', 56, 8)
+  await compose('大注')
+  await insert('大注')
+  await printable('*', 'Digit8', 56, 8)
+  await printable('*', 'Digit8', 56, 8)
+  await key('Enter', 'Enter', 13)
+  await check(typedBold, 'text', '大注')
+  await until(`${editor(typedBold)}.querySelector('strong')?.textContent === '大注'`)
+
+  const filledPair = await createBlock('text')
+  await focus(filledPair)
+  await insert('****')
+  await key('ArrowLeft', 'ArrowLeft', 37)
+  await key('ArrowLeft', 'ArrowLeft', 37)
+  await printable('1', 'Digit1', 49)
+  await key('Enter', 'Enter', 13)
+  await check(filledPair, 'text', '1')
+  await until(`window.topia.getBlockSubtree(${JSON.stringify(filledPair)}).then(({root}) =>
+    root.properties.title[0][1]?.some(([mark]) => mark === 'b'))`)
+  await until(`${editor(filledPair)}.querySelector('strong')?.textContent === '1'`)
+
+  const htmlBold = await createBlock('text')
+  await focus(htmlBold)
+  await evaluate(`(() => {
+    const data = new DataTransfer()
+    data.setData('text/html', '<p>**大注**</p>')
+    data.setData('text/plain', '**大注**')
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}))
+  })()`)
+  await check(htmlBold, 'text', '大注')
+  await until(`${editor(htmlBold)}.querySelector('strong')?.textContent === '大注'`)
+
+  const multiLinePaste = await createBlock('text')
+  await focus(multiLinePaste)
+  await pasteMarkdown('# **粗体标题**\n- ~~完成~~ 和 \`代码\`')
+  const pageBody = `window.topia.getBlockSubtree(${JSON.stringify(page)})`
+  await until(`${pageBody}.then(({root, blocks}) => {
+    const paragraphs = root.content.map(id => blocks[id])
+    return paragraphs.some(block => block.type === 'header' && block.properties.title[0][0] === '粗体标题' &&
+      block.properties.title[0][1]?.some(([mark]) => mark === 'b')) &&
+      paragraphs.some(block => block.type === 'bulleted_list' && block.properties.title[0][0] === '完成' &&
+      block.properties.title[0][1]?.some(([mark]) => mark === 's') &&
+      block.properties.title.some(([text, marks]) => text === '代码' && marks?.some(([mark]) => mark === 'c')))
+  })`)
 }

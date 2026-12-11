@@ -16,3 +16,6 @@ ai-config.json
 *.exe
 *.AppImage
 *.deb
+
+.wrangler/
+.dev.vars

@@ -1,3 +1,4 @@
+import { activateOnApproach } from '../rich-text/deferred-editor.js'
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, GripHorizontal, GripVertical, Plus, Trash2 } from 'lucide-react'
 import type { SimpleTableTrackGroup } from '@topia/core/shared'
@@ -38,7 +39,15 @@ interface HandlesProps {
   onMove: (move: TableTrackMove) => void
 }
 
-export function SimpleTableTrackHandles({ root, table, scroll, ids, groups, revision, selection, active, onOpen, canMove, onMove }: HandlesProps) {
+export function SimpleTableTrackHandles(props: HandlesProps) {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (props.root.current) return activateOnApproach(props.root.current, () => setReady(true))
+  }, [props.root])
+  return ready ? <MountedTrackHandles {...props} /> : null
+}
+
+function MountedTrackHandles({ root, table, scroll, ids, groups, revision, selection, active, onOpen, canMove, onMove }: HandlesProps) {
   const [edges, setEdges] = useState<TableEdges>()
   const [hovered, setHovered] = useState<Partial<Record<TableAxis, string>>>({})
   const { start, preview, suppressClick, cancel } = useSimpleTableTrackDrag({ root, table, scroll, ids, groups, revision, canMove, onMove })

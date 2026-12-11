@@ -1,9 +1,27 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { WorkspaceChangeEvent } from '@topia/core'
-import type { TopiaDesktopApi, UploadAssetPayload, WindowControlAction, WorkspaceSyncStatus } from '../shared/ipc'
+import type { AiProgress, TextMenuRequest, TopiaDesktopApi, UploadAssetPayload, WindowControlAction, WorkspaceSyncStatus } from '../shared/ipc'
 
 const api: TopiaDesktopApi = {
   platform: process.platform,
+  getShareService: () => ipcRenderer.invoke('share:service'),
+  saveShareService: (origin,token) => ipcRenderer.invoke('share:save-service',origin,token),
+  testShareService: (origin,token) => ipcRenderer.invoke('share:test-service',origin,token),
+  listPublishedShares: () => ipcRenderer.invoke('share:list'),
+  getPageShareStatus: id => ipcRenderer.invoke('share:status',id),
+  onPageShareChanged: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, pageId: string) => listener(pageId)
+    ipcRenderer.on('share:changed', handler)
+    return () => ipcRenderer.removeListener('share:changed', handler)
+  },
+  publishPageShare: (id,views,options) => ipcRenderer.invoke('share:publish',id,views,options),
+  revokePageShare: id => ipcRenderer.invoke('share:revoke',id),
+  onTextMenu: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, request: TextMenuRequest) => listener(request)
+    ipcRenderer.on('text-menu:open', handler)
+    return () => ipcRenderer.removeListener('text-menu:open', handler)
+  },
+  finishTextMenu: (id, action) => ipcRenderer.send('text-menu:finish', id, action),
   getSnapshot: () => ipcRenderer.invoke('workspace:snapshot'),
   listWorkspaces: () => ipcRenderer.invoke('workspaces:list'),
   pickWorkspaceFolder: (defaultPath) => ipcRenderer.invoke('workspaces:pickFolder', defaultPath),
@@ -33,7 +51,7 @@ const api: TopiaDesktopApi = {
   getBlock: id => ipcRenderer.invoke('block:get', id),
   getTrashedPages: () => ipcRenderer.invoke('workspace:trash'),
   emptyTrash: () => ipcRenderer.invoke('workspace:emptyTrash'),
-  getBlockSubtree: (rootId) => ipcRenderer.invoke('block:subtree', rootId),
+  getBlockSubtree: (rootId, scope) => ipcRenderer.invoke('block:subtree', rootId, scope),
   getBreadcrumbs: (pageId) => ipcRenderer.invoke('block:breadcrumbs', pageId),
   getBacklinks: (pageId) => ipcRenderer.invoke('block:backlinks', pageId),
   resolveWorkspaceLink: href => ipcRenderer.invoke('block:resolveWorkspaceLink', href),
@@ -194,6 +212,7 @@ const api: TopiaDesktopApi = {
   openExternalLink: href => ipcRenderer.invoke('link:openExternal', href),
   openAsset: (sourceUrl: string) => ipcRenderer.invoke('asset:open', sourceUrl),
   downloadAsset: (sourceUrl) => ipcRenderer.invoke('asset:download', sourceUrl),
+  copyImageAt: (x, y) => ipcRenderer.invoke('clipboard:copyImageAt', x, y),
   copyImage: (png) => ipcRenderer.invoke('clipboard:copyImage', png),
   importWorkspaceFolder: () => ipcRenderer.invoke('io:importWorkspace'),
   exportWorkspaceMarkdown: () => ipcRenderer.invoke('io:exportWorkspace'),
@@ -227,6 +246,12 @@ const api: TopiaDesktopApi = {
   saveAiConfig: (config) => ipcRenderer.invoke('ai:saveConfig', config),
   fetchAiModels: (config) => ipcRenderer.invoke('ai:fetchModels', config),
   testAiConnection: (config) => ipcRenderer.invoke('ai:testConnection', config),
+  stopAi: id => ipcRenderer.invoke('ai:stop', id),
+  onAiProgress: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, id: string, progress: AiProgress) => listener(id, progress)
+    ipcRenderer.on('ai:progress', handler)
+    return () => ipcRenderer.removeListener('ai:progress', handler)
+  },
   aiComplete: (request) => ipcRenderer.invoke('ai:complete', request),
   getMcpSetupInfo: () => ipcRenderer.invoke('ai:getMcpSetupInfo'),
   getKvState: (key) => ipcRenderer.invoke('kv:get', key),

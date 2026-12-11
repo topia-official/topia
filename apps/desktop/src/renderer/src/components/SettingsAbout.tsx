@@ -50,7 +50,7 @@ export function SettingsAbout({ version }: { version: string }) {
                 {t('Topia · 桃源', 'Topia')}
               </span>
               <span className="rounded-md bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
-                v{version || '0.1.0'}
+                v{version || '0.2.0'}
               </span>
             </div>
             <p className="text-xs text-[var(--text-secondary)]">

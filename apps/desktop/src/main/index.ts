@@ -1,3 +1,4 @@
+import { registerWebSharing } from './web-sharing'
 import { createReadStream, existsSync, mkdirSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { copyFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -32,6 +33,9 @@ import {
   importWorkspaceDirectory,
   TopiaEngine,
   MAX_CLIPBOARD_IMAGE_PIXELS,
+  imageMimeType,
+  SVG_CONTENT_POLICY,
+  SVG_MIME_TYPE,
   type BlockFormat,
   type BlockDropPlacement,
   type BlockProperties,
@@ -93,6 +97,8 @@ import type {
   CreateWorkspacePayload,
   RemoteServerConfig,
   UploadAssetPayload,
+  TextMenuAction,
+  TextMenuRequest,
   WindowControlAction,
   WorkspaceEntry,
   WorkspaceStorageType,
@@ -146,6 +152,11 @@ protocol.registerSchemesAsPrivileged(WORKSPACE_ASSET_SCHEMES.map(scheme => ({
     stream: true
   }
 })))
+
+const aiRequests = new Map<string, AbortController>()
+function cancelWorkspaceAi() {
+  for (const request of aiRequests.values()) request.abort()
+}
 
 let engine: TopiaEngine | null = null
 let unsubscribeEngine: (() => void) | null = null
@@ -313,6 +324,7 @@ async function checkAndPullFromCloud(): Promise<WorkspaceSyncStatus> {
     syncWatcher = null
     unsubscribeEngine?.()
     unsubscribeEngine = null
+    cancelWorkspaceAi()
     engine?.close()
     engine = null
 
@@ -465,6 +477,7 @@ async function switchActiveWorkspace(
   syncWatcher = null
   unsubscribeEngine?.()
   unsubscribeEngine = null
+  cancelWorkspaceAi()
   engine?.close()
   engine = null
   dirtyForCloudSync = false
@@ -712,13 +725,20 @@ function registerAssetProtocol(core: TopiaEngine): void {
       const font = new URL(request.url).searchParams.has('font')
         ? core.listWorkspaceFonts().find(item => item.assetId === asset.id) : undefined
       const pdf = pdfMimeType(asset.filename, asset.mime_type)
+      const svg = imageMimeType(asset.filename, asset.mime_type) === SVG_MIME_TYPE
       const headers = new Headers({
-        'Content-Type': font?.mimeType ?? pdf ?? audioMimeType(asset.filename, asset.mime_type) ?? videoMimeType(asset.filename, asset.mime_type) ?? asset.mime_type,
+        'Content-Type': font?.mimeType ?? (svg ? SVG_MIME_TYPE
+          : pdf ?? audioMimeType(asset.filename, asset.mime_type) ?? videoMimeType(asset.filename, asset.mime_type) ?? asset.mime_type),
         'Content-Length': String(size),
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'public, max-age=31536000, immutable'
       })
-      if (font || pdf || asset.mime_type.startsWith('image/')) {
+      if (svg) {
+        headers.set('X-Content-Type-Options', 'nosniff')
+        headers.set('Content-Security-Policy', SVG_CONTENT_POLICY)
+      }
+      const isHtml = asset.mime_type === 'text/html' || /\.html?$/i.test(asset.filename)
+      if (font || pdf || isHtml || svg || asset.mime_type.startsWith('image/')) {
         const origin = request.headers.get('Origin')
         const devOrigin = process.env.ELECTRON_RENDERER_URL ? new URL(process.env.ELECTRON_RENDERER_URL).origin : undefined
         if (origin && (origin === 'null' || origin === devOrigin)) {
@@ -748,6 +768,7 @@ function registerAssetProtocol(core: TopiaEngine): void {
 }
 
 function registerIpcHandlers(core: TopiaEngine): void {
+  registerWebSharing(getEngine)
   ipcMain.handle('workspace:snapshot', () => core.getSnapshot())
   ipcMain.handle('workspaces:list', () => getWorkspaceRegistry().list())
   ipcMain.handle('workspaces:pickFolder', async (_e, defaultPath?: string) => {
@@ -1015,7 +1036,7 @@ function registerIpcHandlers(core: TopiaEngine): void {
   ipcMain.handle('workspace:emptyTrash', () => core.emptyTrash())
 
   ipcMain.handle('block:get', (_e, id: string) => core.getBlock(id))
-  ipcMain.handle('block:subtree', (_e, rootId: string) => core.getBlockSubtree(rootId))
+  ipcMain.handle('block:subtree', (_e, rootId: string, scope?: 'page') => core.getBlockSubtree(rootId, scope))
   ipcMain.handle('block:breadcrumbs', (_e, pageId: string) => core.getBreadcrumbs(pageId))
   ipcMain.handle('block:backlinks', (_e, pageId: string) => core.getBacklinks(pageId))
   ipcMain.handle('block:resolveWorkspaceLink', (_e, href: string) => core.resolveWorkspaceLink(href))
@@ -1319,7 +1340,7 @@ function registerIpcHandlers(core: TopiaEngine): void {
   ipcMain.handle('asset:upload', (_e, payload: UploadAssetPayload) =>
     core.putAsset({
       filename: payload.filename,
-      mimeType: payload.mimeType,
+      mimeType: imageMimeType(payload.filename, payload.mimeType) === SVG_MIME_TYPE ? SVG_MIME_TYPE : payload.mimeType,
       data: payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes)
     })
   )
@@ -1353,6 +1374,11 @@ function registerIpcHandlers(core: TopiaEngine): void {
     if (picked.canceled || !picked.filePath) return false
     await copyFile(resolved.filePath, picked.filePath)
     return true
+  })
+  ipcMain.handle('clipboard:copyImageAt', ({ sender }, x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('无效的图片位置')
+    const zoom = sender.getZoomFactor()
+    sender.copyImageAt(Math.round(x * zoom), Math.round(y * zoom))
   })
   ipcMain.handle('clipboard:copyImage', (_event, png: Uint8Array) => {
     if (!ArrayBuffer.isView(png) || png.byteLength > 128 * 1024 * 1024) throw new Error('图片过大，无法复制到剪贴板')
@@ -1473,9 +1499,28 @@ function registerIpcHandlers(core: TopiaEngine): void {
   ipcMain.handle('ai:saveConfig', (_e, config: AiConfig) => saveAiConfig(app.getPath('userData'), config))
   ipcMain.handle('ai:fetchModels', (_e, config: AiConfig) => fetchAiModels(config))
   ipcMain.handle('ai:testConnection', (_e, config: AiConfig) => testAiConnection(config))
-  ipcMain.handle('ai:complete', (_e, request: AiCompletionRequest) =>
-    runAiCompletion(app.getPath('userData'), getEngine(), request)
-  )
+  ipcMain.handle('ai:stop', (event, id: string) => {
+    aiRequests.get(`${event.sender.id}:${id}`)?.abort()
+  })
+  ipcMain.handle('ai:complete', async (event, request: AiCompletionRequest) => {
+    const core = getEngine()
+    if (request.workspacePath !== undefined && request.workspacePath !== core.workspaceDir) throw new Error('Workspace changed')
+    const id = request.requestId
+    const key = `${event.sender.id}:${id ?? crypto.randomUUID()}`
+    if (aiRequests.has(key)) throw new Error('Duplicate AI request')
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const sender = event.sender
+    sender.once('destroyed', cancel)
+    aiRequests.set(key, controller)
+    try {
+      return await runAiCompletion(app.getPath('userData'), core, request, controller.signal,
+        id ? progress => { if (!sender.isDestroyed()) sender.send('ai:progress', id, progress) } : undefined)
+    } finally {
+      sender.removeListener('destroyed', cancel)
+      aiRequests.delete(key)
+    }
+  })
   ipcMain.handle('ai:getMcpSetupInfo', () => {
     const candidates = [
       join(process.resourcesPath, 'mcp', 'dist', 'index.js'),
@@ -1515,6 +1560,43 @@ function resolveAppIconPath(forMacDock = false): string | undefined {
   return existsSync(candidate) ? candidate : undefined
 }
 
+function installTextContextMenu(win: BrowserWindow): void {
+  const contents = win.webContents
+  let sequence = 0
+  let pending: TextMenuRequest | undefined
+  contents.on('context-menu', (event, params) => {
+    const { isEditable, selectionText, editFlags } = params
+    const image = params.mediaType === 'image' && params.hasImageContents
+    if (params.frame !== contents.mainFrame || (!isEditable && !selectionText && !image)) return
+    event.preventDefault()
+    // Electron reports window DIPs. Fixed-position elements use zoomed CSS pixels.
+    const zoom = contents.getZoomFactor()
+    pending = {
+      id: ++sequence, x: params.x / zoom, y: params.y / zoom, editable: isEditable, image,
+      canCut: isEditable && editFlags.canCut, canCopy: editFlags.canCopy,
+      canPaste: isEditable && editFlags.canPaste,
+      spellcheck: isEditable && params.formControlType !== 'input-password'
+        ? contents.session.isSpellCheckerEnabled() : null
+    }
+    contents.send('text-menu:open', pending)
+  })
+  contents.ipc.on('text-menu:finish', (event, id: number, action?: TextMenuAction) => {
+    if (event.senderFrame !== contents.mainFrame || !pending || pending.id !== id) return
+    const menu = pending
+    pending = undefined
+    if (action === 'copyImage' && menu.image) {
+      const zoom = contents.getZoomFactor()
+      contents.copyImageAt(Math.round(menu.x * zoom), Math.round(menu.y * zoom))
+    }
+    if (action === 'cut' && menu.canCut) contents.cut()
+    if (action === 'copy' && menu.canCopy) contents.copy()
+    if (action === 'paste' && menu.canPaste) contents.paste()
+    if (action === 'spellcheck' && menu.spellcheck !== null) contents.session.setSpellCheckerEnabled(!menu.spellcheck)
+  })
+  contents.on('did-navigate', () => { pending = undefined })
+  win.on('blur', () => { pending = undefined })
+}
+
 function createMainWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin'
   const iconPath = resolveAppIconPath()
@@ -1537,6 +1619,7 @@ function createMainWindow(): BrowserWindow {
     }
   })
 
+  installTextContextMenu(win)
   win.on('ready-to-show', () => {
     win.show()
   })
@@ -1613,6 +1696,7 @@ app.on('before-quit', () => {
   syncWatcher = null
   unsubscribeEngine?.()
   unsubscribeEngine = null
+  cancelWorkspaceAi()
   engine?.close()
   engine = null
 })

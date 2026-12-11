@@ -1,12 +1,13 @@
 import { SIMPLE_TABLE_TEXT, restoreTableSelection, snapshotTableSelection, snapshotTableText } from './blocks/SimpleTableText.js'
 import { canCutSelectedBlocksLosslessly, writeSelectedBlockClipboard } from './rich-text/selected-block-clipboard.js'
 import { writeRichClipboard } from './rich-text/clipboard.js'
+import { firstTransferredImage } from './rich-text/clipboard-image.js'
 import { readEditorPaste } from './rich-text/RichTextEditor.js'
 import { bindRangeHistory } from './range-history.js'
 import { WritingFocusTree, type WritingFocus } from './WritingFocusTree.js'
 import { blockTypeShortcut, isMacPlatform } from './rich-text/block-shortcuts.js'
 import { usePageMentionIcons, type ResolvePageMentionIcons } from './rich-text/page-mention-icons.js'
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, startTransition, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useOptimistic, useRef, useState, type ReactNode } from 'react'
 import {
   DATABASE_VIEW_REFERENCE_PREFIXES,
   parseWorkspaceLink,
@@ -173,6 +174,7 @@ export interface BlockEditorActions {
   onOpenAttachment?: (sourceUrl: string) => void
   onDownloadAttachment?: (sourceUrl: string) => Promise<void>
   onReplaceAttachment?: (blockId: string, expectedSource: string, file: File) => Promise<void>
+  onCopyLinkedImage?: (image: HTMLImageElement) => Promise<void>
   onCopyImage?: (png: Uint8Array) => Promise<void>
   onPasteImage?: (file: File, afterBlockId?: string) => Promise<void>
   onSearchPages?: (query: string) => Promise<SearchHit[]>
@@ -320,26 +322,32 @@ function collectHeadings(
 }
 
 export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(function BlockEditor(
-  { subtree: savedSubtree, readOnly, actions, renderCollectionView, contentClassName },
+  { subtree: committedSubtree, readOnly, actions, renderCollectionView, contentClassName },
   ref
 ) {
   const containerRef = useRef<HTMLDivElement>(null)
-  usePageMentionIcons(containerRef, actions.resolvePageMentionIcons, savedSubtree.root.id, actions.pageMentionIconRevision)
+  const [optimisticSubtree, showToggle] = useOptimistic(committedSubtree, (current, { id, collapsed }: { id: string; collapsed: boolean }) => {
+    const block = current.blocks[id]
+    if (!block?.alive || !isToggleBlock(block.type) || Boolean(block.format.toggle_collapsed) === collapsed) return current
+    const next = { ...block, format: { ...block.format, toggle_collapsed: collapsed } }
+    return { ...current, blocks: { ...current.blocks, [id]: next } }
+  })
+  usePageMentionIcons(containerRef, actions.resolvePageMentionIcons, optimisticSubtree.root.id, actions.pageMentionIconRevision)
   // Outline navigation and locked-page disclosure are local to this editor.
   const [readingToggles, setReadingToggles] = useState<ReadonlyMap<string, boolean>>(() => new Map())
-  useEffect(() => setReadingToggles(previous => previous.size ? new Map() : previous), [savedSubtree.root.id, readOnly])
+  useEffect(() => setReadingToggles(previous => previous.size ? new Map() : previous), [optimisticSubtree.root.id, readOnly])
   const { subtree, revealedToggleIds } = useMemo(() => {
-    let blocks = savedSubtree.blocks
+    let blocks = optimisticSubtree.blocks
     const revealedToggleIds: string[] = []
     for (const [id, collapsed] of readingToggles) {
       const block = blocks[id]
       if (!block?.alive || !isToggleBlock(block.type) || Boolean(block.format.toggle_collapsed) === collapsed) continue
-      if (blocks === savedSubtree.blocks) blocks = { ...blocks }
+      if (blocks === optimisticSubtree.blocks) blocks = { ...blocks }
       blocks[id] = { ...block, format: { ...block.format, toggle_collapsed: collapsed } }
       if (!collapsed) revealedToggleIds.push(id)
     }
-    return { subtree: blocks === savedSubtree.blocks ? savedSubtree : { ...savedSubtree, blocks }, revealedToggleIds }
-  }, [savedSubtree, readingToggles])
+    return { subtree: blocks === optimisticSubtree.blocks ? optimisticSubtree : { ...optimisticSubtree, blocks }, revealedToggleIds }
+  }, [optimisticSubtree, readingToggles])
   const [outlineTarget, setOutlineTarget] = useState<string>()
   const handlesRef = useRef<Map<string, RichTextEditorHandle>>(new Map())
   const [pendingFocus, setPendingFocus] = useState<(WritingFocus & { version?: number; owner?: Element | null; targetType?: BlockType }) | null>(null)
@@ -613,12 +621,19 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
   useEffect(() => () => selectionDrag.current?.abort(), [subtree.root.id])
   const marqueeDragged = useRef(false)
   const creatingTail = useRef(false)
-  const [marqueeRect, setMarqueeRect] = useState<{
-    left: number
-    top: number
-    width: number
-    height: number
-  } | null>(null)
+  const marqueeBoxRef = useRef<HTMLDivElement>(null)
+  const setMarqueeBox = (rect: { left: number; top: number; width: number; height: number } | null) => {
+    const box = marqueeBoxRef.current
+    if (!box) return
+    if (!rect) {
+      box.style.display = 'none'
+      return
+    }
+    box.style.display = 'block'
+    box.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`
+    box.style.width = `${rect.width}px`
+    box.style.height = `${rect.height}px`
+  }
 
   const visibleEditableIds = useMemo(
     () => flattenVisibleEditableIds(subtree.root.id, subtree.blocks),
@@ -864,7 +879,14 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
         next.delete(id)
         return next
       })
-      else void actions.updateBlockFormat(id, { toggle_collapsed: collapsed }).catch(error => actions.onNotify?.(String(error)))
+      else startTransition(async () => {
+        showToggle({ id, collapsed })
+        try {
+          await actions.updateBlockFormat(id, { toggle_collapsed: collapsed })
+        } catch (error) {
+          actions.onNotify?.(String(error))
+        }
+      })
     } else if (!readOnly && actions.convertLiteralToggle && literalTogglePrefix(block)) {
       void flushRange([id])
         .then(() => { if (!locked.current) return actions.convertLiteralToggle?.(id) })
@@ -876,7 +898,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
       actions.onNavigatePage(id)
     } else return false
     return true
-  }, [actions, flushRange, subtree.blocks, readOnly, revealedToggleIds])
+  }, [actions, flushRange, subtree.blocks, readOnly, revealedToggleIds, showToggle])
 
   function moveSelection(ids: string[]) {
     const pagesOnly = ids.every(id => ['page', 'collection_view_page'].includes(subtree.blocks[id]?.type))
@@ -1675,6 +1697,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
           // operation must never use offsets from an editor ahead of its stored text.
           actions.onNotify?.(String(error))
         })
+        return write
       },
       onActivateBlock: activateBlock,
       onAddToggleContent: (blockId) => {
@@ -1985,7 +2008,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
     setSelectingWithMouse(fromText)
     drag.signal.addEventListener('abort', () => {
       setSelectingWithMouse(false)
-      setMarqueeRect(null)
+      setMarqueeBox(null)
     }, { once: true })
     const origin = target.closest<HTMLElement>('[data-block-id]')
     const originHandle = origin && handlesRef.current.get(origin.dataset.blockId!)
@@ -2036,6 +2059,16 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
       setBubbleInfo(null)
     }
 
+    let cachedMarqueeRows: Array<{ id: string; target: HTMLElement }> | null = null
+    let pendingMarqueePoint: DragPoint | null = null
+    let marqueeRaf = 0
+    drag.signal.addEventListener('abort', () => {
+      if (marqueeRaf) cancelAnimationFrame(marqueeRaf)
+      marqueeRaf = 0
+      pendingMarqueePoint = null
+      cachedMarqueeRows = null
+    }, { once: true })
+
     function updateMarquee({ x, y }: DragPoint): void {
       if (!moved) root.focus({ preventScroll: true })
       moved = true
@@ -2047,17 +2080,29 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
       const left = Math.min(startX, x), right = Math.max(startX, x)
       const top = Math.min(anchorY, endY), bottom = Math.max(anchorY, endY)
       const visibleLeft = Math.max(left, bounds.left), visibleTop = Math.max(top, bounds.top)
-      setMarqueeRect({ left: visibleLeft, top: visibleTop, width: Math.max(0, Math.min(right, bounds.right) - visibleLeft),
-        height: Math.max(0, Math.min(bottom, bounds.bottom) - visibleTop) })
+      setMarqueeBox({
+        left: visibleLeft,
+        top: visibleTop,
+        width: Math.max(0, Math.min(right, bounds.right) - visibleLeft),
+        height: Math.max(0, Math.min(bottom, bounds.bottom) - visibleTop)
+      })
+
+      if (!cachedMarqueeRows) {
+        cachedMarqueeRows = []
+        for (const el of editorRows(root)) {
+          const id = el.dataset.blockId
+          if (!id || subtree.blocks[id]?.type === 'column_list') continue
+          const body = el.querySelector<HTMLElement>(':scope > [tabindex="-1"]')
+          cachedMarqueeRows.push({ id, target: body ?? el })
+        }
+      }
 
       const hitIds = new Set<string>()
-      const nodes = editorRows(root)
-      for (const el of nodes) {
-        const body = el.querySelector(':scope > [tabindex="-1"]')
-        const r = (body ?? el).getBoundingClientRect()
-        const intersects = r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom
-        if (intersects && el.dataset.blockId && subtree.blocks[el.dataset.blockId]?.type !== 'column_list') {
-          hitIds.add(el.dataset.blockId)
+      for (let i = 0; i < cachedMarqueeRows.length; i++) {
+        const entry = cachedMarqueeRows[i]
+        const r = entry.target.getBoundingClientRect()
+        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+          hitIds.add(entry.id)
         }
       }
       const ordered = [...hitIds]
@@ -2075,7 +2120,19 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
       const point = { x: ev.clientX, y: ev.clientY }
       if (fromText) updateTextRange(point, ev)
       if (Math.hypot(point.x - startX, point.y - startY) >= 6 || moved) {
-        if (!fromText) updateMarquee(point)
+        if (!fromText) {
+          pendingMarqueePoint = point
+          if (!marqueeRaf) {
+            marqueeRaf = requestAnimationFrame(() => {
+              marqueeRaf = 0
+              if (pendingMarqueePoint && !drag.signal.aborted) {
+                const pt = pendingMarqueePoint
+                pendingMarqueePoint = null
+                updateMarquee(pt)
+              }
+            })
+          }
+        }
         // A horizontal in-row drag near a viewport edge should select the visible text.
         if (!fromText || moved || Math.abs(point.y - startY) >= 6) scrolling.update(point)
       }
@@ -2291,7 +2348,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
               event.preventDefault()
               const plain = consumePlainPaste(event.target)
               if (readOnly || rangeComposing.current || (committingRange.current && committingRange.current !== formatTail.current)) return
-              const image = Array.from(event.clipboardData.files ?? []).find(file => file.type.startsWith('image/'))
+              const image = firstTransferredImage(event.clipboardData, plain)
               if (image && actions.onPasteImage) {
                 const pasteImage = actions.onPasteImage
                 runRangeEdit(async () => {
@@ -2399,18 +2456,12 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(funct
               }}
             />
           )}
-          {/* Marquee blue selection box */}
-          {marqueeRect && (
-            <div
-              style={{
-                left: marqueeRect.left,
-                top: marqueeRect.top,
-                width: marqueeRect.width,
-                height: marqueeRect.height
-              }}
-              className="pointer-events-none fixed z-40 rounded-xs border border-[var(--accent-blue)]/50 bg-[var(--accent-blue)]/14"
-            />
-          )}
+          {/* Marquee blue selection box (updated via DOM ref for 0 React re-renders) */}
+          <div
+            ref={marqueeBoxRef}
+            style={{ display: 'none', left: 0, top: 0 }}
+            className="pointer-events-none fixed z-40 rounded-xs border border-[var(--accent-blue)]/50 bg-[var(--accent-blue)]/14 will-change-transform"
+          />
           {/* Recursive block tree */}
           <WritingFocusTree subtree={subtree} editableIds={visibleEditableIds} handles={handlesRef.current} restore={restoreWritingFocus}>
             <BlockSiblings

@@ -9,6 +9,18 @@ function transfer(html = '', plain = '') {
 }
 
 describe('rich clipboard', () => {
+  it('interprets Markdown in unformatted external HTML and preserves native literal content', () => {
+    const html = '<p>**大注** 和 1**°**</p><p><code>**源码**</code></p>'
+    expect(readRichClipboard(transfer(html), true)).toEqual([
+      { type: 'text', title: [['大注', [['b']]], [' 和 1'], ['°', [['b']]]] },
+      { type: 'text', title: [['**源码**', [['c']]]] }
+    ])
+    const data = transfer()
+    const literal: ClipboardParagraph[] = [{ type: 'text', title: [['**大注**']] }]
+    writeRichClipboard(data, literal)
+    expect(readRichClipboard(data, true)).toEqual(literal)
+  })
+
   it('keeps web bookmarks as blocks on rich paste and drops invalid bookmark semantics', () => {
     const blocks: ClipboardParagraph[] = [{ type: 'bookmark', title: [['网页', [['a', 'https://example.org/?x=1&y=2']]]] }]
     const data = transfer()
@@ -93,9 +105,29 @@ describe('rich clipboard', () => {
   })
 
   it('preserves columns, empty cells, row boundaries and inline formatting when pasting a table', () => {
-    expect(readRichClipboard(transfer('<table><tr><th>甲</th><th></th><th>乙</th></tr><tr><td><p><b>x</b></p><p>y</p></td><td>z</td><td></td></tr></table>'))).toEqual([
-      { type: 'text', title: [['甲\t\t乙']] }, { type: 'text', title: [['x', [['b']]], ['\ny\tz\t']] }
+    const html = '<p>前文</p><table><tr><th>甲</th><th></th><th>乙</th></tr>' +
+      '<tr><td><p><b>x</b></p><p>y</p></td><td>z</td><td><br></td></tr></table><p>后文</p>'
+    expect(readRichClipboard(transfer(html))).toEqual([
+      { type: 'text', title: [['前文']] },
+      { type: 'table', title: [['甲\t\t乙\n"x\ny"\tz\t']], table: {
+        columns: [{}, {}, {}], headerRow: true, headerColumn: false, fitWidth: false, merges: [],
+        rows: [[{ value: [['甲']] }, { value: [] }, { value: [['乙']] }],
+          [{ value: [['x', [['b']]], ['\ny']] }, { value: [['z']] }, { value: [] }]]
+      } },
+      { type: 'text', title: [['后文']] }
     ])
+  })
+
+  it('places merged cells into the correct grid positions within their row groups', () => {
+    const html = '<table><thead><tr><td colspan="2">标题</td></tr></thead>' +
+      '<tbody><tr><th scope="row" rowspan="0">分组</th><td>A</td></tr><tr><td>B</td></tr></tbody>' +
+      '<tbody><tr><td>C</td><td>D</td></tr></tbody></table>'
+    expect(readRichClipboard(transfer(html))).toMatchObject([{ type: 'table', table: {
+      headerRow: true,
+      rows: [[{ value: [['标题']] }, { value: [] }], [{ value: [['分组']] }, { value: [['A']] }],
+        [{ value: [] }, { value: [['B']] }], [{ value: [['C']] }, { value: [['D']] }]],
+      merges: [{ top: 0, bottom: 0, left: 0, right: 1 }, { top: 1, bottom: 2, left: 0, right: 0 }]
+    } }])
   })
 
   it('retains visible mention text while omitting IDs, local URLs, unsafe links and resource markup', () => {

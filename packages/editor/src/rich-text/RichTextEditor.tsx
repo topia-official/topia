@@ -1,4 +1,6 @@
-import { readRichClipboard, writeRichClipboard } from './clipboard.js'
+import { activateNow, updateEditorPreview, activateOnApproach } from './deferred-editor.js'
+import { clipboardTableText, readRichClipboard, writeRichClipboard } from './clipboard.js'
+import { firstTransferredImage } from './clipboard-image.js'
 import { dateMentionLabel, readDateMention } from './date-mention.js'
 import { deletePageMention, pageMentionDeletionRange } from './page-mention-deletion.js'
 import { slashQueryAtEnd } from '../menus/slash-query.js'
@@ -6,8 +8,8 @@ import { PastedLinkMenu, type PastedLinkFormat } from '../menus/PastedLinkMenu.j
 import { caretRectAt, caretXAt, extendAtBoundary, offsetAtVisualEdge, stepGrapheme, stepVisualLine, type ExtendSelection } from './keyboard-movement.js'
 import { pointerTextPosition } from './pointer-text-position.js'
 import { externalLinkAt, pastedLinkTarget, pasteWorkspaceLink, workspaceLinkAt, type ResolveWorkspaceLink } from './paste-link.js'
-import { inlineMarkdownTransaction } from './inline-markdown.js'
-import { displayEquationSource, inlineEquationPreview } from './inline-equations.js'
+import { inlineMarkdownPaste, inlineMarkdownTransaction } from './inline-markdown.js'
+import { displayEquationSource, editEquationOnActivation, inlineEquationPreview } from './inline-equations.js'
 import { blockPrefix, MAX_BLOCK_PREFIX_LENGTH } from './block-shortcuts.js'
 import { editorSelection } from './selection-snapshot.js'
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, forwardRef } from 'react'
@@ -16,8 +18,8 @@ import { history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
-import { isInlineFont, isToggleBlock, pageMentionLabel, pageMentionTrigger, requestsNewTab, webBookmarkUrl, type BlockType, type ClipboardParagraph,
-  type CreateReferencedSubpageResult, type DateMention, type InlineFontId, type PageMentionTrigger, type RichText } from '@topia/core/shared'
+import { isInlineFont, isToggleBlock, pageMentionLabel, pageMentionTrigger, pastedMarkdownTable, requestsNewTab, webBookmarkUrl, type BlockType, type ClipboardParagraph,
+  type BlockRecord, type CreateReferencedSubpageResult, type DateMention, type InlineFontId, type PageMentionTrigger, type RichText } from '@topia/core/shared'
 import { richTextSchema } from './schema.js'
 import {
   docToRichText,
@@ -115,7 +117,7 @@ interface RichTextEditorProps {
   placeholder?: string
   readOnly?: boolean
   className?: string
-  onChange: (next: RichText) => void
+  onChange: (next: RichText) => Promise<BlockRecord>
   onActivateBlock?: () => boolean
   onSplit: (before: RichText, after: RichText, atStart: boolean) => void
   onBackspaceAtStart: (current: RichText) => void
@@ -143,10 +145,17 @@ interface RichTextEditorProps {
 }
 
 export function readEditorPaste(data: DataTransfer, plainOnly: boolean): string | ClipboardParagraph[] | undefined {
-  if (!plainOnly && data.getData('text/html')) return readRichClipboard(data)
+  if (!plainOnly && data.getData('text/html')) return readRichClipboard(data, true)
   const text = data.getData('text/plain')
   if (plainOnly && /[\r\n\u2029]/.test(text)) {
     return text.split(/\r\n|[\r\n\u2029]/).map(line => ({ type: 'text', title: line ? [[line]] : [] }))
+  }
+  if (!plainOnly) {
+    const table = pastedMarkdownTable(text)
+    if (table) {
+      const plain = clipboardTableText(table)
+      return [{ type: 'table', table, title: plain ? [[plain]] : [] }]
+    }
   }
   return text || undefined
 }
@@ -160,6 +169,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const propsRef = useRef(props)
     const lastEmittedRef = useRef<RichText>(props.value ?? [])
     const pendingRichTextRef = useRef<RichText | null>(null)
+    const inFlightTitleWrites = useRef(new Set<Promise<BlockRecord>>())
     const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const lastSyncedVersionRef = useRef<number>(props.blockVersion ?? 0)
     const lastLocalEditTimeRef = useRef<number>(0)
@@ -187,8 +197,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       view.dom.ownerDocument.getSelection()?.collapse(start.node, start.offset)
     }
 
-    const flushPendingChange = (): void => {
-      settleCompositionRef.current?.()
+    const commitPendingChange = (): void => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
         debounceTimerRef.current = null
@@ -197,8 +206,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         const toSend = pendingRichTextRef.current
         pendingRichTextRef.current = null
         lastEmittedRef.current = toSend
-        propsRef.current.onChange(toSend)
+        const write = propsRef.current.onChange(toSend)
+        inFlightTitleWrites.current.add(write)
+        void write.then(record => {
+          lastSyncedVersionRef.current = Math.max(lastSyncedVersionRef.current, record.version)
+          inFlightTitleWrites.current.delete(write)
+          if ((propsRef.current.blockVersion ?? 0) > lastSyncedVersionRef.current) syncSavedTitle()
+        }, () => {
+          inFlightTitleWrites.current.delete(write)
+        })
       }
+    }
+
+    const flushPendingChange = (): void => {
+      settleCompositionRef.current?.()
+      commitPendingChange()
     }
 
     const scheduleChange = (nextRich: RichText, immediate = false): void => {
@@ -209,7 +231,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         debounceTimerRef.current = null
       }
       if (immediate) {
-        flushPendingChange()
+        commitPendingChange()
         return
       }
       debounceTimerRef.current = setTimeout(() => {
@@ -374,9 +396,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       return { view, expectedText }
     }
 
+    function ensureView() {
+      activateNow(mountRef.current)
+      return viewRef.current
+    }
+
     useImperativeHandle(ref, () => ({
       selectRange(anchor, head, caretX) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         verticalGoal.current = caretX ?? null
         if (view.editable) view.focus()
@@ -396,27 +423,39 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)))
         } else emitBubbleState(view)
       },
-      stepGrapheme: (offset, direction) => viewRef.current ? stepGrapheme(viewRef.current.state.doc, offset, direction) : null,
-      stepVisualLine: (offset, direction, x) => viewRef.current ? stepVisualLine(viewRef.current, offset, direction, x) : null,
-      offsetAtVisualEdge: (edge, x) => viewRef.current ? offsetAtVisualEdge(viewRef.current, edge, x) : 0,
-      caretRectAt: (offset, goalX) => viewRef.current ? caretRectAt(viewRef.current, offset, goalX) : undefined,
-      caretXAt: offset => viewRef.current ? caretXAt(viewRef.current, offset) : 0,
-      size: () => viewRef.current?.state.doc.content.size ?? 0,
+      stepGrapheme: (offset, direction) => stepGrapheme(viewRef.current?.state.doc ?? richTextToDoc(propsRef.current.value), offset, direction),
+      stepVisualLine(offset, direction, x) {
+        const view = ensureView()
+        return view ? stepVisualLine(view, offset, direction, x) : null
+      },
+      offsetAtVisualEdge(edge, x) {
+        const view = ensureView()
+        return view ? offsetAtVisualEdge(view, edge, x) : 0
+      },
+      caretRectAt(offset, goalX) {
+        const view = ensureView()
+        return view ? caretRectAt(view, offset, goalX) : undefined
+      },
+      caretXAt(offset) {
+        const view = ensureView()
+        return view ? caretXAt(view, offset) : 0
+      },
+      size: () => viewRef.current?.state.doc.content.size ?? richTextToDoc(propsRef.current.value).content.size,
       selection: readNative => {
         const view = viewRef.current
         return view ? editorSelection(view, readNative) : undefined
       },
       positionAt(x, y) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return 0
         return pointerTextPosition(view, x, y)
       },
       slice(from, to) {
-        const doc = viewRef.current?.state.doc
-        return doc ? docToRichText(doc.cut(from, to)) : []
+        const doc = viewRef.current?.state.doc ?? richTextToDoc(propsRef.current.value)
+        return docToRichText(doc.cut(from, to))
       },
       domRange(from, to) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         const start = view.domAtPos(from), end = view.domAtPos(to)
         const range = document.createRange()
@@ -437,7 +476,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       },
       applyLink,
       showReplacement(title, caret, version) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         if (version === undefined || version >= lastSyncedVersionRef.current) {
           if (version !== undefined) lastSyncedVersionRef.current = version
@@ -446,14 +485,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.focus()
       },
       focusAtStart() {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         view.focus()
         const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, 0))
         view.dispatch(tr)
       },
       focusAtEnd() {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         view.focus()
         const end = view.state.doc.content.size
@@ -461,7 +500,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.dispatch(tr)
       },
       focusAtX(x: number, edge: 'top' | 'bottom') {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         view.focus()
         const domRect = view.dom.getBoundingClientRect()
@@ -472,7 +511,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.dispatch(tr)
       },
       toggleInlineMark(markName) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         const markType = richTextSchema.marks[markName]
         if (!markType) return
@@ -481,7 +520,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.focus()
       },
       setLink(href) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         const { from, to } = view.state.selection
         if (from === to) return
@@ -489,7 +528,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.focus()
       },
       setColor(colorValue) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view || !isEditable() || view.composing || composingRef.current) return
         const { anchor, head } = editorSelection(view)
         const from = Math.min(anchor, head), to = Math.max(anchor, head)
@@ -507,7 +546,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.focus()
       },
       applyFont(from, to, font) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view || !isEditable() || composingRef.current || view.composing ||
             from < 0 || from >= to || to > view.state.doc.content.size || (font !== null && !isInlineFont(font))) return
         flushPendingChange()
@@ -573,7 +612,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       },
       dismissMention() { closeMention(true) },
       deleteRange(from, to) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view) return
         const safeFrom = Math.max(0, Math.min(from, view.state.doc.content.size))
         const safeTo = Math.max(safeFrom, Math.min(to, view.state.doc.content.size))
@@ -582,14 +621,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.focus()
       },
       replaceCommandText(from, to, text) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view || !isEditable() || view.composing || composingRef.current) return
         view.focus()
         view.dispatch(view.state.tr.insertText(text, from, to))
         detectTriggers(view, true)
       },
       applyDateMention({ fromPos, toPos, expected, date: previous }, date) {
-        const view = viewRef.current
+        const view = ensureView()
         if (!view || !isEditable() || view.composing || composingRef.current) return false
         const doc = view.state.doc
         if (toPos > doc.content.size || doc.textBetween(fromPos, toPos, '', '\n') !== expected) return false
@@ -614,16 +653,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       flushPendingChange,
       getCurrentRichText() {
         const view = viewRef.current
-        return view ? docToRichText(view.state.doc) : []
+        return view ? docToRichText(view.state.doc) : propsRef.current.value ?? []
       }
     }))
 
-    useEffect(() => {
-      const mount = mountRef.current
-      if (!mount) return
-
-      const initialDoc = richTextToDoc(props.value)
-      lastEmittedRef.current = props.value ?? []
+    function mountEditor(mount: HTMLElement, event?: Event) {
+      const initialDoc = richTextToDoc(propsRef.current.value)
+      lastEmittedRef.current = propsRef.current.value ?? []
 
       const state = EditorState.create({
         doc: initialDoc,
@@ -645,7 +681,31 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               }
               return undo(st, dispatch)
             },
+            'Ctrl-z': (st, dispatch) => {
+              if (propsRef.current.onUndo) {
+                flushPendingChange()
+                propsRef.current.onUndo()
+                return true
+              }
+              return undo(st, dispatch)
+            },
             'Mod-Shift-z': (st, dispatch) => {
+              if (propsRef.current.onRedo) {
+                flushPendingChange()
+                propsRef.current.onRedo()
+                return true
+              }
+              return redo(st, dispatch)
+            },
+            'Ctrl-Shift-z': (st, dispatch) => {
+              if (propsRef.current.onRedo) {
+                flushPendingChange()
+                propsRef.current.onRedo()
+                return true
+              }
+              return redo(st, dispatch)
+            },
+            'Ctrl-y': (st, dispatch) => {
               if (propsRef.current.onRedo) {
                 flushPendingChange()
                 propsRef.current.onRedo()
@@ -660,15 +720,16 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               return true
             },
             Enter: (st, _dispatch, view) => {
-              if (composingRef.current) return false
+              if (composingRef.current || view?.composing) return false
               // A single undo of the split must restore the text just typed.
               flushPendingChange()
-              const { anchor, head } = view ? editorSelection(view) : st.selection
+              const current = view?.state ?? st
+              const { anchor, head } = view ? editorSelection(view) : current.selection
               const from = Math.min(anchor, head), to = Math.max(anchor, head)
-              const { before, after } = splitDocAtRange(st.doc, from, to)
+              const { before, after } = splitDocAtRange(current.doc, from, to)
               propsRef.current.onSlashChange(null)
               closeMention()
-              propsRef.current.onSplit(before, after, to === 0 && st.doc.content.size > 0)
+              propsRef.current.onSplit(before, after, to === 0 && current.doc.content.size > 0)
               return true
             },
             Backspace: (st, _dispatch, view) => {
@@ -834,7 +895,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         deferredCompositionDoc = undefined
         if (base.doc.eq(view.state.doc)) return
         if (convertPrefix(view, base)) return
-        if (view.hasFocus() && !inlineMarkdownTransaction(base) && applyInlineMarkdown(view)) return
+        if (!inlineMarkdownTransaction(base) && applyInlineMarkdown(view)) return
         if (pending) scheduleChange(docToRichText(view.state.doc), true)
         detectTriggers(view, true)
       }
@@ -890,7 +951,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return true
       }
 
-      const view = new EditorView(mount, {
+      const view = new EditorView({ mount }, {
         state,
         editable: isEditable,
         attributes: () => {
@@ -907,7 +968,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
           if (propsRef.current.readOnly || composingRef.current || view.composing) return true
           const plain = propsRef.current.consumePlainPaste?.(event.target) ?? false
-          const image = Array.from(clip.files ?? []).find(file => file.type.startsWith('image/'))
+          const image = firstTransferredImage(clip, plain)
           if (image && propsRef.current.onPasteImageFile) {
             event.preventDefault()
             flushPendingChange()
@@ -960,9 +1021,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           }
           if (structural) return false
           flushPendingChange()
-          const tr = view.state.tr
-          if (typeof inserted === 'string') tr.insertText(inserted, from, to)
-          else tr.replaceWith(from, to, richTextToDoc(inserted[0].title).content)
+          const tr = typeof inserted === 'string'
+            ? (!plain && inlineMarkdownPaste(view.state, inserted)) || view.state.tr.insertText(inserted, from, to)
+            : view.state.tr.replaceWith(from, to, richTextToDoc(inserted[0].title).content)
           // Formatted clipboard content and explicit paste-as-text are literal.
           // Ordinary text paste follows the same Markdown shortcuts as typing.
           tr.setMeta('literalClipboardText', plain || typeof inserted !== 'string')
@@ -979,11 +1040,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
               if (event.isComposing || event.keyCode === 229 || composingRef.current || view.composing) return false
               const props = propsRef.current
-              if (isToggleBlock(props.blockType) || (props.blockType === 'to_do' && !props.readOnly)) {
+              if (isToggleBlock(propsRef.current.blockType) || (propsRef.current.blockType === 'to_do' && !propsRef.current.readOnly)) {
                 event.preventDefault()
                 if (!event.repeat) {
                   flushPendingChange()
-                  props.onActivateBlock?.()
+                  propsRef.current.onActivateBlock?.()
                 }
                 return true
               }
@@ -1051,7 +1112,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               return
             }
             if (convertPrefix(view, previousState)) return
-            if (!composingRef.current && !view.composing && applyInlineMarkdown(view, tr)) return
+            if (!tr.getMeta('inlineMarkdownParsed') && applyInlineMarkdown(view, tr)) return
 
             const nextRich = docToRichText(nextState.doc)
             scheduleChange(nextRich, false)
@@ -1076,6 +1137,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       viewRef.current = view
       settleCompositionRef.current = () => finishComposition(view)
       view.dom.addEventListener('topia:flush-edit', flushPendingChange)
+      editEquationOnActivation(view, event)
       return () => {
         view.dom.removeEventListener('topia:flush-edit', flushPendingChange)
         flushPendingChange()
@@ -1083,8 +1145,16 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         view.destroy()
         viewRef.current = null
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }
+
+    useLayoutEffect(() => {
+      const element = mountRef.current!
+      return activateOnApproach(element, event => mountEditor(element, event))
     }, [props.blockId])
+
+    useLayoutEffect(() => {
+      updateEditorPreview(mountRef.current!, props.value)
+    }, [props.blockType, props.value, props.blockId])
 
     useLayoutEffect(() => {
       if (prefixStart.current?.type !== props.blockType) return
@@ -1101,11 +1171,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     }, [props.placeholder, props.readOnly])
 
     // Sync external value updates (Undo/Redo, Synced Block, MCP) without clobbering active typing or IME
-    useEffect(() => {
+    function syncSavedTitle() {
       const view = viewRef.current
-      if (!view || prefixWritePending.current || composingRef.current || pendingRichTextRef.current !== null) return
-      const incoming = props.value ?? []
-      const incomingVersion = props.blockVersion ?? 0
+      // Markdown conversion writes the literal text for undo, then the formatted text.
+      // An intermediate workspace snapshot must not replace the live draft.
+      if (!view || prefixWritePending.current || composingRef.current || inFlightTitleWrites.current.size ||
+          pendingRichTextRef.current !== null) return
+      const incoming = propsRef.current.value ?? []
+      const incomingVersion = propsRef.current.blockVersion ?? 0
       if (incomingVersion > 0 && incomingVersion < lastSyncedVersionRef.current) {
         return
       }
@@ -1135,7 +1208,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       view.updateState(view.state.apply(tr))
       lastEmittedRef.current = incoming
       lastSyncedVersionRef.current = Math.max(lastSyncedVersionRef.current, incomingVersion)
-    }, [props.value, props.blockVersion])
+    }
+    useEffect(syncSavedTitle, [props.value, props.blockVersion])
 
     const closeLinkFormats = (restoreFocus: boolean) => {
       setPastedLink(null)
@@ -1154,7 +1228,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     }
 
     return <>
-      <div ref={mountRef} className={props.className} />
+      <div className={props.className}>
+        <div ref={mountRef} tabIndex={props.readOnly ? -1 : 0} data-placeholder={props.placeholder}
+          className="ln-pm-editor selectable-text focus:outline-none" />
+      </div>
       {pastedLink && !props.readOnly && props.blockType === 'text' && <PastedLinkMenu editor={pastedLink.view.dom}
         anchor={pastedLink.anchor} onSelect={chooseLinkFormat} onClose={closeLinkFormats} />}
     </>

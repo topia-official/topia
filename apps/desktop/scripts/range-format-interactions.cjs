@@ -345,11 +345,11 @@ module.exports = async function rangeFormat({evaluate, until, point, click, drag
   }
 
   // Lock through the page menu. Rich copying remains available on a locked cross-block range.
-  const settings=find('button[title="页面样式与设置"]')
+  const settings=find('main button:is([title="页面操作"], [title="Page actions"]):not([aria-haspopup])')
   await hit(settings)
-  await hit(`[...document.querySelectorAll('button')].find(b=>b.querySelector('span')?.textContent.trim()==='Lock page')`)
+  await hit(`[...document.querySelectorAll('button')].find(b=>['Lock page','锁定页面'].includes(b.querySelector('span')?.textContent.trim()))`)
   await until(`Boolean(${find(`${root}[data-editor-readonly], ${root} [data-editor-readonly]`)})`)
-  if (await evaluate(`Boolean([...document.querySelectorAll('button')].find(b=>b.querySelector('span')?.textContent.trim()==='Unlock page'))`)) await hit(settings)
+  if (await evaluate(`Boolean([...document.querySelectorAll('button')].find(b=>['Unlock page','解锁页面'].includes(b.querySelector('span')?.textContent.trim())))`)) await hit(settings)
   const [lockedBefore]=await evaluate(history)
   await select(true,true)
   await shortcut('b')

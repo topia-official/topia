@@ -1,0 +1,11 @@
+{
+  "name": "topia-share",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-06-01",
+  "d1_databases": [{
+    "binding": "DB", "database_name": "topia-share",
+    "database_id": "f627aa97-f42a-4959-bf4e-92e6f9094bd1",
+    "migrations_dir": "migrations"
+  }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "topia" }]
+}

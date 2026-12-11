@@ -77,6 +77,19 @@ import type {
   WorkspaceSnapshot
 } from '@topia/core'
 
+export type TextMenuAction = 'cut' | 'copy' | 'paste' | 'spellcheck' | 'copyImage'
+export interface TextMenuRequest {
+  id: number
+  x: number
+  y: number
+  editable: boolean
+  image: boolean
+  canCut: boolean
+  canCopy: boolean
+  canPaste: boolean
+  spellcheck: boolean | null
+}
+
 export type WindowControlAction = 'minimize' | 'maximize' | 'close'
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux' | string
 
@@ -159,13 +172,23 @@ export interface AiChatMessage {
   content: string
 }
 
+export type AiProgress =
+  | { type: 'text'; text: string }
+  | { type: 'thinking' }
+  | { type: 'tool-start'; name: string }
+  | { type: 'tool-end'; record: AiToolCallRecord }
+
 export interface AiToolCallRecord {
+  changedBlocks?: { id: string; pageId?: string; title: string }[]
+  saved?: boolean
   name: string
   ok: boolean
   summary: string
 }
 
 export interface AiCompletionRequest {
+  requestId?: string
+  workspacePath?: string
   messages: AiChatMessage[]
   model?: string
   reasoningEffort?: AiReasoningEffort
@@ -264,7 +287,38 @@ export interface CreateWorkspacePayload {
   remoteServer?: RemoteServerConfig
 }
 
+export interface ShareServiceStatus {
+  origin: string
+  configuredKey: boolean
+}
+export interface PageShareStatus extends ShareServiceStatus {
+  expiresAt?: number
+  omitAttachments?: boolean
+  url?: string
+}
+export interface PublishedShare {
+  pageId: string
+  title: string
+  url: string
+  expiresAt?: number
+}
+export interface PublishSettings {
+  omitAttachments?: boolean
+  password: string
+  keepPassword: boolean
+  days: number
+}
 export interface TopiaDesktopApi {
+  getShareService(): Promise<ShareServiceStatus>
+  saveShareService(origin: string, token: string): Promise<ShareServiceStatus>
+  testShareService(origin: string, token: string): Promise<void>
+  listPublishedShares(): Promise<PublishedShare[]>
+  onPageShareChanged(listener: (pageId: string) => void): () => void
+  getPageShareStatus(pageId: string): Promise<PageShareStatus>
+  publishPageShare(pageId: string, views: Record<string,string>, options: PublishSettings): Promise<PageShareStatus>
+  revokePageShare(pageId: string): Promise<PageShareStatus>
+  onTextMenu(listener: (request: TextMenuRequest) => void): () => void
+  finishTextMenu(id: number, action?: TextMenuAction): void
   platform: DesktopPlatform
   getSnapshot: () => Promise<WorkspaceSnapshot>
   listWorkspaces: () => Promise<WorkspaceListResult>
@@ -287,7 +341,7 @@ export interface TopiaDesktopApi {
   getTrashedPages: () => Promise<TrashedPage[]>
   emptyTrash: () => Promise<void>
   getBlock: (id: string) => Promise<BlockRecord | undefined>
-  getBlockSubtree: (rootId: string) => Promise<BlockSubtree | undefined>
+  getBlockSubtree: (rootId: string, scope?: 'page') => Promise<BlockSubtree | undefined>
   getBreadcrumbs: (pageId: string) => Promise<BreadcrumbItem[]>
   getBacklinks: (pageId: string) => Promise<PageBacklink[]>
   resolveWorkspaceLink: (href: string) => Promise<ResolvedWorkspaceLink | undefined>
@@ -458,6 +512,7 @@ export interface TopiaDesktopApi {
   openExternalLink: (href: string) => Promise<boolean>
   openAsset: (sourceUrl: string) => Promise<boolean>
   downloadAsset: (sourceUrl: string) => Promise<boolean>
+  copyImageAt: (x: number, y: number) => Promise<void>
   copyImage: (png: Uint8Array) => Promise<void>
   importWorkspaceFolder: () => Promise<{ canceled: boolean; report?: WorkspaceImportReport }>
   exportWorkspaceMarkdown: () => Promise<{
@@ -493,6 +548,8 @@ export interface TopiaDesktopApi {
   saveAiConfig: (config: AiConfig) => Promise<AiConfig>
   fetchAiModels: (config: AiConfig) => Promise<string[]>
   testAiConnection: (config: AiConfig) => Promise<{ ok: boolean; message: string; latencyMs?: number }>
+  stopAi: (requestId: string) => Promise<void>
+  onAiProgress: (listener: (requestId: string, progress: AiProgress) => void) => () => void
   aiComplete: (request: AiCompletionRequest) => Promise<AiCompletionResult>
   getMcpSetupInfo: () => Promise<McpSetupInfo>
   getKvState: <T>(key: string) => Promise<T | undefined>

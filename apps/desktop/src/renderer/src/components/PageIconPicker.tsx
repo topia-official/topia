@@ -4,6 +4,7 @@ import { describePageIcon, PageIcon, pageIconColors, pageIconImageUrl, type Page
 import { emojiChoicesFor, emojiGroups, matchesIcon, normalizeIconSearch, symbolChoices, symbolGroups, type IconChoice } from './page-icons'
 import { defaultIconPreferences, loadIconPreferences, withRecentIcon, writePreferences, type IconPreferences } from './icon-preferences'
 import { uploadIconImage } from '../utils/upload-icon-image'
+import { MEDIA_FILE_ACCEPT } from '@topia/core/shared'
 
 type Tab = 'Emoji' | 'Icons' | 'Upload'
 
@@ -155,7 +156,7 @@ export default function PageIconPicker({ current, onSelect }: { current?: string
     <div role="tabpanel" id={id + 'panel'} aria-labelledby={id + tab} className="flex min-h-0 flex-col">
       {tab === 'Upload' ? (
         <form className="space-y-3 overflow-auto p-3" onSubmit={saveImage}>
-          <input ref={fileInput} type="file" accept="image/*" hidden data-page-icon-file onChange={event => {
+          <input ref={fileInput} type="file" accept={MEDIA_FILE_ACCEPT.image} hidden data-page-icon-file onChange={event => {
             const next = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
             if (next) { setFile(next); setUrl(''); setError('') }

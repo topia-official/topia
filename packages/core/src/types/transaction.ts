@@ -1,3 +1,5 @@
+import type { BlockRecord } from './block.js'
+
 export type TableName = 'block' | 'collection' | 'collection_view' | 'space' | 'comment'
 
 export type OperationCommand =
@@ -47,4 +49,6 @@ export interface WorkspaceChangeEvent {
   label: string
   changed: Record<TableName, string[]>
   timestamp: number
+  toggleChange?: { block: BlockRecord; canUndo: boolean; canRedo: boolean }
+  blockChange?: { block: BlockRecord; canUndo: boolean; canRedo: boolean }
 }

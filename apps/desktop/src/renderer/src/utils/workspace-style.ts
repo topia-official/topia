@@ -72,8 +72,8 @@ export function useWorkspacePageStyle(): WorkspacePageStyle {
       }
     }
     window.addEventListener(WORKSPACE_STYLE_EVENT, onUpdated)
-    const unsub = window.topia.onWorkspaceChanged(() => {
-      reload()
+    const unsub = window.topia.onWorkspaceChanged(({ toggleChange, blockChange }) => {
+      if (!toggleChange && !blockChange) reload()
     })
     return () => {
       active = false

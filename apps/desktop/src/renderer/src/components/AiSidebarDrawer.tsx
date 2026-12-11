@@ -15,13 +15,13 @@ import {
   SquarePen,
   SquarePlus,
   Trash2,
-  Wrench,
+  Square,
+  SlidersHorizontal,
   X,
-  Zap
 } from 'lucide-react'
 import { richTextToPlainText, type BlockSubtree, type PageTreeNode } from '@topia/core/shared'
 import { useUiText } from '@topia/core/ui-language'
-import type { AiChatMessage, AiConfig, AiReasoningEffort, AiToolCallRecord } from '../../../shared/ipc'
+import type { AiChatMessage, AiProgress, AiConfig, AiReasoningEffort, AiToolCallRecord } from '../../../shared/ipc'
 import { AiMarkdown } from './AiMarkdown'
 import { AiVendorIcon } from './AiVendorIcon'
 
@@ -38,6 +38,9 @@ interface SidebarChatTurn {
   toolCalls?: AiToolCallRecord[]
   sources?: AiSidebarSource[]
   model?: string
+  pending?: boolean
+  interrupted?: boolean
+  notice?: string
   error?: boolean
 }
 
@@ -75,10 +78,11 @@ interface PersistedAiSessions {
 }
 
 interface AiSidebarDrawerProps {
+  workspacePath: string
   currentPageId: string
   currentPageTitle: string
   currentPageText: string
-  onNavigatePage: (pageId: string) => void
+  onNavigatePage: (pageId: string, blockId?: string) => void
   onInsertToPage: (text: string) => Promise<void>
   onClose: () => void
 }
@@ -107,9 +111,9 @@ function createEmptyTab(): ChatTabSession {
   }
 }
 
-function loadPersistedSessions(): PersistedAiSessions {
+function loadPersistedSessions(key: string): PersistedAiSessions {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(key)
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedAiSessions>
       if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
@@ -119,6 +123,9 @@ function loadPersistedSessions(): PersistedAiSessions {
             ? parsed.activeTabId
             : tabs[0].id
         const history = Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_HISTORY) : []
+        for (const tab of tabs) {
+          tab.messages = tab.messages.map(turn => turn.pending ? { ...turn, pending: false, interrupted: true, notice: undefined } : turn)
+        }
         return { tabs, activeTabId, history }
       }
     }
@@ -168,30 +175,6 @@ function extractSubtreeText(subtree: BlockSubtree, maxChars = 2200): string {
   return lines.join('\n').slice(0, maxChars)
 }
 
-const QUERY_STOP_RE =
-  /帮我|请帮我|请问|一下|一下子|知识库|工作区|workspace|里面|里的|里的其他|其他|所有|全部|有哪些|有什么|什么|内容|页面|笔记|文档|关于|我的|这个|那个|这些|那些|看看|看下|查看|总结|梳理|整理|分析|介绍|告诉我|能不能|可以|吗|呢|啊|的|了|和|与|在|是|有/gi
-
-function extractSearchKeywords(question: string): string[] {
-  const cleaned = question.replace(QUERY_STOP_RE, ' ')
-  const tokens = new Set<string>()
-  // Latin / alphanumeric terms (length >= 2)
-  for (const m of cleaned.match(/[a-zA-Z0-9_-]{2,}/g) ?? []) {
-    tokens.add(m.toLowerCase())
-  }
-  // CJK segments
-  for (const seg of cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []) {
-    if (seg.length <= 4) {
-      tokens.add(seg)
-    } else {
-      tokens.add(seg.slice(0, 4))
-      for (let i = 0; i <= seg.length - 2 && tokens.size < 8; i += 2) {
-        tokens.add(seg.slice(i, i + 2))
-      }
-    }
-  }
-  return [...tokens].slice(0, 6)
-}
-
 function TopiaAiMark({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className="shrink-0" aria-hidden>
@@ -220,6 +203,12 @@ function formatCompactTokens(tokens: number): string {
   return k >= 10 ? `${Math.round(k)}k` : `${Number(k.toFixed(1))}k`
 }
 
+function changeSummary(calls: AiToolCallRecord[], t: ReturnType<typeof useUiText>) {
+  const count = new Set(calls.flatMap(call => call.changedBlocks?.map(block => block.id) ?? [])).size
+  if (count) return ' · ' + t(`已修改 ${count} 个块`, `${count} blocks changed`)
+  return calls.some(call => call.saved) ? ' · ' + t('已保存修改', 'Changes saved') : ''
+}
+
 function formatShortTime(ts: number): string {
   const d = new Date(ts)
   const now = new Date()
@@ -231,30 +220,8 @@ function formatShortTime(ts: number): string {
   return `${d.getMonth() + 1}/${d.getDate()}`
 }
 
-function ContextRing({ percent }: { percent: number }) {
-  const clamped = Math.min(100, Math.max(0, percent))
-  const r = 6
-  const circ = 2 * Math.PI * r
-  const dash = (clamped / 100) * circ
-  const color = clamped >= 85 ? 'var(--accent-red)' : clamped >= 60 ? '#d97706' : 'var(--text-primary)'
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" className="shrink-0 -rotate-90" aria-hidden>
-      <circle cx="8" cy="8" r={r} fill="none" stroke="var(--border-subtle)" strokeWidth="2.1" />
-      <circle
-        cx="8"
-        cy="8"
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth="2.1"
-        strokeDasharray={`${dash} ${circ}`}
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 export function AiSidebarDrawer({
+  workspacePath,
   currentPageId,
   currentPageTitle,
   currentPageText,
@@ -271,10 +238,12 @@ export function AiSidebarDrawer({
   const [allowEdit, setAllowEdit] = useState(true)
   const [searchWorkspace, setSearchWorkspace] = useState(true)
 
-  const [sessionState, setSessionState] = useState<PersistedAiSessions>(() => loadPersistedSessions())
+  const storageKey = STORAGE_KEY + ':' + workspacePath
+  const requests = useRef(new Map<string, { id: string; stopped: boolean }>())
+  const [sessionState, setSessionState] = useState<PersistedAiSessions>(() => loadPersistedSessions(storageKey))
   const [loadingTabIds, setLoadingTabIds] = useState<Record<string, boolean>>({})
   const [allPages, setAllPages] = useState<AttachedPage[]>([])
-  const [activePopover, setActivePopover] = useState<'none' | 'mention' | 'model' | 'effort' | 'context' | 'history'>(
+  const [activePopover, setActivePopover] = useState<'none' | 'mention' | 'model' | 'context' | 'history'>(
     'none'
   )
   const [mentionQuery, setMentionQuery] = useState('')
@@ -294,20 +263,47 @@ export function AiSidebarDrawer({
   )
   const loading = Boolean(loadingTabIds[activeTab.id])
 
-  // Persist tabs & history
-  useEffect(() => {
+  // Persist completed turns immediately; checkpoint a streaming transcript at most once per second.
+  const latestSession = useRef(sessionState)
+  const checkpoint = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const persist = useCallback(() => {
+    clearTimeout(checkpoint.current)
+    checkpoint.current = undefined
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionState))
+      window.localStorage.setItem(storageKey, JSON.stringify(latestSession.current))
     } catch {
-      // Ignore storage quota errors
+      // Device storage may be full.
     }
-  }, [sessionState])
+  }, [storageKey])
+  useEffect(() => {
+    latestSession.current = sessionState
+    if (!requests.current.size) persist()
+    else checkpoint.current ??= setTimeout(persist, 1000)
+  }, [sessionState, persist])
+  useEffect(() => {
+    window.addEventListener('pagehide', persist)
+    return () => {
+      window.removeEventListener('pagehide', persist)
+      persist()
+    }
+  }, [persist])
 
+  useEffect(() => {
+    const pending = requests.current
+    return () => {
+      for (const request of pending.values()) {
+        request.stopped = true
+        void window.topia.stopAi(request.id)
+      }
+    }
+  }, [])
+
+  const headerRef = useRef<HTMLDivElement>(null)
   // Close popovers on outside click
   useEffect(() => {
     if (activePopover === 'none') return
     const handlePointerDown = (event: MouseEvent) => {
-      if (footerRef.current && !footerRef.current.contains(event.target as Node)) {
+      if (footerRef.current && !footerRef.current.contains(event.target as Node) && !headerRef.current?.contains(event.target as Node)) {
         setActivePopover('none')
       }
     }
@@ -350,10 +346,12 @@ export function AiSidebarDrawer({
       .catch(() => {})
   }, [activePopover])
 
+  const followOutput = useRef(true)
+  useEffect(() => { followOutput.current = true }, [activeTab.id, activeTab.messages.length])
   useEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [activeTab.id, activeTab.messages.length, loading])
+    if (el && followOutput.current) el.scrollTop = el.scrollHeight
+  }, [activeTab.id, activeTab.messages])
 
   const updateTabById = useCallback((tabId: string, updater: (tab: ChatTabSession) => ChatTabSession) => {
     setSessionState((prev) => ({
@@ -390,6 +388,7 @@ export function AiSidebarDrawer({
   }
 
   function handleNewChatInActiveTab() {
+    if (requests.current.has(activeTab.id)) return
     const fresh = createEmptyTab()
     setSessionState((prev) => {
       const current = prev.tabs.find((tab) => tab.id === prev.activeTabId) ?? prev.tabs[0]
@@ -405,6 +404,7 @@ export function AiSidebarDrawer({
   }
 
   function handleCloseTab(tabId: string) {
+    if (requests.current.has(tabId)) return
     if (tabs.length <= 1) {
       handleNewChatInActiveTab()
       return
@@ -423,6 +423,7 @@ export function AiSidebarDrawer({
   }
 
   function handleRestoreHistory(entry: SavedConversation) {
+    if (requests.current.has(activeTab.id)) return
     setSessionState((prev) => {
       const current = prev.tabs.find((tab) => tab.id === prev.activeTabId) ?? prev.tabs[0]
       const nextHistory = archiveTabMessages(current, prev.history).filter((item) => item.id !== entry.id)
@@ -618,7 +619,37 @@ export function AiSidebarDrawer({
   async function sendQuestion(questionText?: string) {
     const targetTab = activeTab
     const text = (questionText ?? targetTab.input).trim()
-    if (!text || loadingTabIds[targetTab.id]) return
+    if (!text || requests.current.has(targetTab.id)) return
+    const request = { id: crypto.randomUUID(), stopped: false }
+    requests.current.set(targetTab.id, request)
+    const assistant: SidebarChatTurn = { id: request.id, role: 'assistant', content: '', pending: true }
+    const patch = (update: (turn: SidebarChatTurn) => SidebarChatTurn) =>
+      updateTabById(targetTab.id, tab => ({ ...tab, messages: tab.messages.map(turn => turn.id === request.id ? update(turn) : turn) }))
+    let buffer = ''
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const flush = () => {
+      clearTimeout(timer)
+      timer = undefined
+      const text = buffer
+      buffer = ''
+      if (text) patch(turn => ({ ...turn, content: turn.content + text, notice: undefined }))
+    }
+    const status = (notice: string) => patch(turn => ({ ...turn, notice }))
+    const onProgress = (id: string, progress: AiProgress) => {
+      if (id !== request.id) return
+      if (progress.type === 'text') {
+        buffer += progress.text
+        timer ??= setTimeout(flush, 50)
+      } else if (progress.type === 'tool-end') {
+        const record = progress.record
+        if (record.ok && record.name === 'write_css_snippet') window.dispatchEvent(new CustomEvent('topia-css-snippets-updated'))
+        if (record.ok && record.name === 'update_workspace_style') window.dispatchEvent(new CustomEvent('topia:workspace-style-updated'))
+        flush()
+        patch(turn => ({ ...turn, toolCalls: [...(turn.toolCalls ?? []), progress.record], notice: t('正在整理结果…', 'Preparing response…') }))
+      } else if (progress.type === 'thinking') status(t('正在思考…', 'Thinking…'))
+      else status(t('正在执行', 'Running') + ' ' + progress.name)
+    }
+    let unsubscribe: (() => void) | undefined
 
     const userTurn: SidebarChatTurn = {
       id: crypto.randomUUID(),
@@ -629,7 +660,7 @@ export function AiSidebarDrawer({
     updateTabById(targetTab.id, (tab) => ({
       ...tab,
       title: tab.title || text.slice(0, 48),
-      messages: [...tab.messages, userTurn],
+      messages: [...tab.messages, userTurn, { ...assistant, notice: t('正在准备上下文…', 'Preparing context…') }],
       input: '',
       updatedAt: Date.now()
     }))
@@ -637,6 +668,8 @@ export function AiSidebarDrawer({
     setLoadingTabIds((prev) => ({ ...prev, [targetTab.id]: true }))
 
     try {
+      if (!window.topia.onAiProgress) throw new Error(t('请重启 Topia 以启用新版 AI 服务。', 'Restart Topia to load the updated AI service.'))
+      unsubscribe = window.topia.onAiProgress(onProgress)
       const contextSections: string[] = []
       const sources: AiSidebarSource[] = []
       const includedIds = new Set<string>()
@@ -661,72 +694,6 @@ export function AiSidebarDrawer({
         )
       }
 
-      if (searchWorkspace && !fastMode) {
-        try {
-          const pagesList =
-            allPages.length > 0 ? allPages : flattenPages(await window.topia.getPageTree().catch(() => []))
-          if (pagesList.length > 0) {
-            const directoryLines = pagesList.slice(0, 60).map((p) => `- ${p.path ?? p.title} (id: ${p.id})`)
-            contextSections.push(
-              `[Workspace Directory (${pagesList.length} pages total)]\n${directoryLines.join('\n')}`
-            )
-          }
-
-          const candidateIds: { id: string; title: string }[] = []
-          const seenCandidates = new Set<string>(includedIds)
-          const addCandidate = (id: string, title: string) => {
-            if (seenCandidates.has(id)) return
-            seenCandidates.add(id)
-            candidateIds.push({ id, title: title || 'Untitled' })
-          }
-
-          const keywords = extractSearchKeywords(text)
-          const lowerQuestion = text.toLowerCase()
-
-          // 1. Direct page title / path match against user question or keywords
-          for (const p of pagesList) {
-            const lowerTitle = p.title.toLowerCase()
-            const lowerPath = (p.path ?? p.title).toLowerCase()
-            if (
-              (lowerTitle.length >= 2 && lowerQuestion.includes(lowerTitle)) ||
-              keywords.some((kw) => lowerTitle.includes(kw) || lowerPath.includes(kw))
-            ) {
-              addCandidate(p.id, p.title)
-            }
-          }
-
-          // 2. Multi-keyword full-text search
-          const queries = keywords.length > 0 ? keywords.slice(0, 4) : [text.slice(0, 24)]
-          for (const q of queries) {
-            if (candidateIds.length >= 5) break
-            const hits = await window.topia.search(q).catch(() => [])
-            for (const hit of hits.slice(0, 3)) {
-              addCandidate(hit.pageId, hit.pageTitle || 'Untitled')
-            }
-          }
-
-          // 3. Broad-question fallback: if search returned few/no matches, sample other workspace pages
-          if (candidateIds.length < 2) {
-            for (const p of pagesList) {
-              if (candidateIds.length >= 4) break
-              addCandidate(p.id, p.title)
-            }
-          }
-
-          for (const cand of candidateIds.slice(0, 5)) {
-            const sub = await window.topia.getBlockSubtree(cand.id)
-            if (!sub) continue
-            const content = extractSubtreeText(sub, 1400)
-            if (!content) continue
-            includedIds.add(cand.id)
-            sources.push({ pageId: cand.id, title: cand.title })
-            contextSections.push(`[Workspace Note: ${cand.title} | id: ${cand.id}]\n${content}`)
-          }
-        } catch {
-          // Non-fatal if workspace scan fails
-        }
-      }
-
       const systemPrompt = fastMode
         ? 'You are Topia AI in Fast mode. Be concise, direct, and reply in the same language as the user. When mentioning a workspace page, cite it inline as [Page Title](topia://page/<id>) using its exact id from context.'
         : [
@@ -734,12 +701,14 @@ export function AiSidebarDrawer({
             allowEdit
               ? 'Use the available workspace tools for requested edits. Read the affected blocks or database schema first. Prefer edit_blocks for targeted changes, and use replace_page_content for a requested full rewrite.'
               : 'You are currently in Read-Only mode (only read/search tools are enabled). If the user asks to edit pages, explain that Read-Only mode is active and they can turn on Edit mode at the bottom-right.',
+            searchWorkspace ? 'Search the workspace only when needed. Read relevant pages with MCP when the supplied excerpt is incomplete.' :
+              'Limit sources to the current and explicitly attached pages.',
             'Answer clearly in the same language as the user, grounded in the provided workspace context and tool results.',
             'Use clean Markdown (headings, bullet lists, bold, code blocks) when helpful.',
             'Whenever you mention or cite any workspace page, write it inline as a clickable Markdown link [Page Title](topia://page/<id>) using the exact id from the provided context (never print raw IDs in plain text).'
           ].join(' ')
 
-      const historyPayload: AiChatMessage[] = targetTab.messages.slice(fastMode ? -4 : -8).map((m) => ({
+      const historyPayload: AiChatMessage[] = targetTab.messages.filter(m => m.content && !m.error).slice(fastMode ? -4 : -8).map((m) => ({
         role: m.role,
         content: m.content
       }))
@@ -749,7 +718,11 @@ export function AiSidebarDrawer({
           ? `Workspace context:\n${contextSections.join('\n\n---\n\n')}\n\nUser request:\n${text}`
           : text
 
+      if (request.stopped) return
+      status(t('等待模型响应…', 'Waiting for model…'))
       const res = await window.topia.aiComplete({
+        requestId: request.id,
+        workspacePath,
         model: activeModel || undefined,
         reasoningEffort: fastMode ? 'off' : effort,
         maxTokens: fastMode ? 600 : undefined,
@@ -762,44 +735,22 @@ export function AiSidebarDrawer({
         ]
       })
 
-      if (res.toolCalls?.some((tc) => tc.name === 'write_css_snippet' && tc.ok)) {
-        window.dispatchEvent(new CustomEvent('topia-css-snippets-updated'))
-      }
-      if (res.toolCalls?.some((tc) => tc.name === 'update_workspace_style' && tc.ok)) {
-        window.dispatchEvent(new CustomEvent('topia:workspace-style-updated'))
-      }
-
-      updateTabById(targetTab.id, (tab) => ({
-        ...tab,
-        lastUsageTokens: res.usage?.totalTokens ?? tab.lastUsageTokens,
-        updatedAt: Date.now(),
-        messages: [
-          ...tab.messages,
-          {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: res.content,
-            reasoning: res.reasoning,
-            toolCalls: res.toolCalls,
-            model: res.model,
-            sources: sources.length > 0 ? sources : undefined
-          }
-        ]
+      flush()
+      updateTabById(targetTab.id, tab => ({
+        ...tab, lastUsageTokens: res.usage?.totalTokens ?? tab.lastUsageTokens,
+        messages: tab.messages.map(turn => turn.id === request.id ? {
+          ...turn, content: res.content, model: res.model, toolCalls: res.toolCalls,
+          pending: false, notice: undefined, sources: sources.filter(source => res.content.includes('topia://page/' + source.pageId))
+        } : turn)
       }))
     } catch (cause) {
-      updateTabById(targetTab.id, (tab) => ({
-        ...tab,
-        messages: [
-          ...tab.messages,
-          {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: cause instanceof Error ? cause.message : String(cause),
-            error: true
-          }
-        ]
-      }))
+      flush()
+      if (!request.stopped) patch(turn => ({ ...turn, pending: false, notice: cause instanceof Error ? cause.message : String(cause) }))
     } finally {
+      unsubscribe?.()
+      flush()
+      if (request.stopped) patch(turn => ({ ...turn, pending: false, interrupted: true, notice: undefined }))
+      requests.current.delete(targetTab.id)
       setLoadingTabIds((prev) => {
         const next = { ...prev }
         delete next[targetTab.id]
@@ -834,7 +785,7 @@ export function AiSidebarDrawer({
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (!loading && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void sendQuestion()
     }
@@ -846,7 +797,6 @@ export function AiSidebarDrawer({
     t('结合我的知识库，帮我梳理这个主题的思路', 'Brainstorm this topic using my workspace notes')
   ]
 
-  const currentEffortMeta = EFFORT_OPTIONS.find((e) => e.id === effort) ?? EFFORT_OPTIONS[2]
   const hasContextChips = activeTab.includeCurrentPage || activeTab.attachedPages.length > 0
 
   return (
@@ -879,198 +829,10 @@ export function AiSidebarDrawer({
         </button>
       </div>
 
-      {/* Chat Body or Serene Empty State */}
-      <div ref={scrollRef} className="topia-scroller flex-1 overflow-y-auto px-4 py-4">
-        {activeTab.messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center text-center">
-            <div className="mb-1 font-serif text-[22px] font-medium tracking-tight text-[var(--text-primary)]">
-              Topia AI
-            </div>
-            <p className="mb-6 font-serif text-[15px] text-[var(--text-secondary)]">
-              {t('泡杯茶，聊聊你的桃源知识库？', 'Coffee and Topia time?')}
-            </p>
-            <div className="w-full max-w-[310px] space-y-1.5">
-              {starterPrompts.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => void sendQuestion(prompt)}
-                  className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-blue)]/45 hover:text-[var(--text-primary)]"
-                >
-                  <Sparkles size={12} className="shrink-0 text-[var(--accent-blue)]" />
-                  <span className="truncate">{prompt}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3.5">
-            {activeTab.messages.map((turn) => (
-              <div key={turn.id} className={turn.role === 'user' ? 'flex justify-end' : 'space-y-1.5'}>
-                {turn.role === 'user' ? (
-                  <div className="max-w-[88%] rounded-2xl rounded-tr-sm bg-[var(--bg-active)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] selectable-text">
-                    {turn.content}
-                  </div>
-                ) : (
-                  <div
-                    className={`rounded-2xl border px-3.5 py-2.5 text-[13px] leading-relaxed selectable-text ${
-                      turn.error
-                        ? 'border-[var(--accent-red)]/35 bg-[var(--accent-red)]/5 whitespace-pre-wrap text-[var(--accent-red)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {/* Collapsible Reasoning / Thinking Process */}
-                    {turn.reasoning && (
-                      <details className="mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
-                        <summary className="flex cursor-pointer items-center gap-1.5 font-medium text-[var(--text-secondary)] select-none">
-                          <Brain size={12} className="text-[var(--accent-blue)]" />
-                          <span>{t('思考过程', 'Thinking process')}</span>
-                        </summary>
-                        <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5 leading-relaxed whitespace-pre-wrap text-[var(--text-muted)]">
-                          {turn.reasoning}
-                        </div>
-                      </details>
-                    )}
-
-                    {/* Executed MCP Tool Calls */}
-                    {turn.toolCalls && turn.toolCalls.length > 0 && (
-                      <div className="mb-2 flex flex-wrap gap-1">
-                        {turn.toolCalls.map((tc, ti) => (
-                          <span
-                            key={`${turn.id}-tc-${ti}`}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
-                              tc.ok
-                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                                : 'border-[var(--accent-red)]/35 bg-[var(--accent-red)]/8 text-[var(--accent-red)]'
-                            }`}
-                          >
-                            <Wrench size={10} className="shrink-0" />
-                            <span>{tc.summary}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {turn.error ? (
-                      <div>{turn.content}</div>
-                    ) : (
-                      <AiMarkdown content={turn.content} onNavigatePage={onNavigatePage} pageTitleMap={pageTitleMap} />
-                    )}
-
-                    {/* Clickable Cited Sources */}
-                    {turn.sources && turn.sources.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
-                        {turn.sources.map((src) => (
-                          <button
-                            key={src.pageId}
-                            type="button"
-                            onClick={() => onNavigatePage(src.pageId)}
-                            className="inline-flex max-w-[160px] items-center gap-1 rounded-md bg-[var(--bg-sidebar)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          >
-                            <FileText size={10} className="shrink-0" />
-                            <span className="truncate">{src.title}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Insert / Copy actions */}
-                    {!turn.error && (
-                      <div className="mt-2 flex items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onInsertToPage(turn.content).then(() => {
-                              setInsertedId(turn.id)
-                              setTimeout(() => setInsertedId((cur) => (cur === turn.id ? null : cur)), 1600)
-                            })
-                          }}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          {insertedId === turn.id ? (
-                            <Check size={11} className="text-emerald-600" />
-                          ) : (
-                            <ArrowDownToLine size={11} />
-                          )}
-                          <span>{insertedId === turn.id ? t('已插入', 'Inserted') : t('插入当前页', 'Insert')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(turn.content).then(() => {
-                              setCopiedId(turn.id)
-                              setTimeout(() => setCopiedId((cur) => (cur === turn.id ? null : cur)), 1500)
-                            })
-                          }}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          {copiedId === turn.id ? (
-                            <Check size={11} className="text-emerald-600" />
-                          ) : (
-                            <Copy size={11} />
-                          )}
-                          <span>{copiedId === turn.id ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-
-            {loading && (
-              <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                <Sparkles size={12} className="animate-spin text-[var(--accent-blue)]" />
-                <span>{fastMode ? t('倍速响应中…', 'Fast responding…') : t('正在思考…', 'Thinking…')}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Footer: Tab Bar + Popovers + Claudian Composer */}
-      <div ref={footerRef} className="relative shrink-0 px-3 pt-1.5 pb-3">
-        {/* @mention Page Dropdown (Claudian style, hierarchical paths + keyboard nav) */}
-        {activePopover === 'mention' && (
-          <div className="absolute right-3 bottom-full left-3 z-30 mb-1 max-h-[240px] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-xl">
-            {filteredMentionPages.length === 0 ? (
-              <div className="px-3 py-2.5 text-center text-xs text-[var(--text-muted)]">
-                {t('没有匹配的页面', 'No matching pages')}
-              </div>
-            ) : (
-              filteredMentionPages.map((p, idx) => {
-                const highlighted = idx === mentionIndex
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      handleAttachPage(p)
-                    }}
-                    onMouseEnter={() => setMentionIndex(idx)}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                      highlighted
-                        ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    {p.hasChildren ? (
-                      <Folder size={13} className="shrink-0 text-[var(--text-muted)]" />
-                    ) : (
-                      <FileText size={13} className="shrink-0 text-[var(--text-muted)]" />
-                    )}
-                    <span className="truncate">{p.path ?? p.title}</span>
-                  </button>
-                )
-              })
-            )}
-          </div>
-        )}
-
+      <div ref={headerRef} className="relative shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
         {/* Conversation History Popover (Claudian SESSIONS style) */}
         {activePopover === 'history' && (
-          <div className="absolute right-3 bottom-full left-3 z-30 mb-1.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl">
+          <div className="absolute right-3 top-full left-3 z-30 mb-1.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl">
             <div className="border-b border-[var(--border-subtle)] px-3 py-2 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               {t('会话记录 · SESSIONS', 'SESSIONS')}
             </div>
@@ -1146,9 +908,9 @@ export function AiSidebarDrawer({
           </div>
         )}
 
-        {/* Claudian-style Tab Strip (1 2 3) + Right Action Icons (+ / New Chat / History / Workspace RAG) */}
-        <div className="mb-1.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
+        {/* Open conversations */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {tabs.map((tab, idx) => {
               const isCurrent = tab.id === activeTab.id
               const isTabBusy = Boolean(loadingTabIds[tab.id])
@@ -1171,7 +933,7 @@ export function AiSidebarDrawer({
                         : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <span>{idx + 1}</span>
+                    <span className="max-w-[80px] truncate">{tab.title || t(`对话 ${idx + 1}`, `Chat ${idx + 1}`)}</span>
                     {isTabBusy && <span className="ml-1 h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-blue)]" />}
                   </button>
                   {tabs.length > 1 && isCurrent && (
@@ -1192,13 +954,13 @@ export function AiSidebarDrawer({
             })}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() => setSearchWorkspace((v) => !v)}
               title={
                 searchWorkspace
-                  ? t('已开启全库检索（自动引用相关笔记）', 'Workspace search on (auto-cite related notes)')
+                  ? t('允许按需搜索工作区', 'Search workspace when needed')
                   : t('已关闭全库检索（仅用当前页与 @引用）', 'Workspace search off')
               }
               className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
@@ -1226,7 +988,7 @@ export function AiSidebarDrawer({
 
             <button
               type="button"
-              onClick={handleNewChatInActiveTab}
+              disabled={loading} onClick={handleNewChatInActiveTab}
               title={t('当前窗口新建对话（原对话自动存入历史）', 'New chat (archives current to history)')}
               className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -1247,6 +1009,195 @@ export function AiSidebarDrawer({
             </button>
           </div>
         </div>
+
+      </div>
+      {/* Chat Body or Serene Empty State */}
+      <div ref={scrollRef} onScroll={event => {
+        const el = event.currentTarget
+        followOutput.current = el.scrollHeight - el.clientHeight - el.scrollTop < 40
+      }} className="topia-scroller flex-1 overflow-y-auto px-4 py-4">
+        {activeTab.messages.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center text-center">
+            <div className="mb-1 font-serif text-[22px] font-medium tracking-tight text-[var(--text-primary)]">
+              Topia AI
+            </div>
+            <p className="mb-6 font-serif text-[15px] text-[var(--text-secondary)]">
+              {t('泡杯茶，聊聊你的桃源知识库？', 'Coffee and Topia time?')}
+            </p>
+            <div className="w-full max-w-[310px] space-y-1.5">
+              {starterPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => void sendQuestion(prompt)}
+                  className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-blue)]/45 hover:text-[var(--text-primary)]"
+                >
+                  <Sparkles size={12} className="shrink-0 text-[var(--accent-blue)]" />
+                  <span className="truncate">{prompt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            {activeTab.messages.map((turn) => (
+              <div key={turn.id} className={turn.role === 'user' ? 'flex justify-end' : 'space-y-1.5'}>
+                {turn.role === 'user' ? (
+                  <div className="max-w-[88%] rounded-2xl rounded-tr-sm bg-[var(--bg-active)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] selectable-text">
+                    {turn.content}
+                  </div>
+                ) : (
+                  <div
+                    className={`py-1 text-[13px] leading-relaxed selectable-text ${
+                      turn.error
+                        ? 'border-[var(--accent-red)]/35 bg-[var(--accent-red)]/5 whitespace-pre-wrap text-[var(--accent-red)]'
+                        : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {/* Collapsible Reasoning / Thinking Process */}
+                    {turn.reasoning && (
+                      <details className="mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <summary className="flex cursor-pointer items-center gap-1.5 font-medium text-[var(--text-secondary)] select-none">
+                          <Brain size={12} className="text-[var(--accent-blue)]" />
+                          <span>{t('思考过程', 'Thinking process')}</span>
+                        </summary>
+                        <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5 leading-relaxed whitespace-pre-wrap text-[var(--text-muted)]">
+                          {turn.reasoning}
+                        </div>
+                      </details>
+                    )}
+
+                    {/* Executed MCP Tool Calls */}
+                    {turn.toolCalls && turn.toolCalls.length > 0 && (
+                      <details className="mb-2 text-xs text-[var(--text-secondary)]">
+                        <summary className="cursor-pointer">
+                          {t(`已执行 ${turn.toolCalls.length} 步`, `${turn.toolCalls.length} steps`)}
+                          {changeSummary(turn.toolCalls, t)}
+                        </summary>
+                        <ol className="mt-1 space-y-1 pl-4">
+                          {turn.toolCalls.map((call, index) => <li key={index}>
+                            <span className={call.ok ? '' : 'text-[var(--accent-red)]'}>{call.summary}</span>
+                            {call.changedBlocks?.map(block => <div key={block.id}>
+                              <button type="button" disabled={!block.pageId} className="max-w-full truncate underline"
+                                onClick={() => block.pageId && onNavigatePage(block.pageId, block.id)}>{block.title}</button>
+                            </div>)}
+                          </li>)}
+                        </ol>
+                      </details>
+                    )}
+
+                    {turn.error ? (
+                      <div>{turn.content}</div>
+                    ) : (
+                      <AiMarkdown content={turn.content} onNavigatePage={onNavigatePage} pageTitleMap={pageTitleMap} />
+                    )}
+
+                    {(turn.notice || turn.interrupted) && <p role="status" className="mt-1 text-xs text-[var(--text-secondary)]">{turn.interrupted ? t('已停止', 'Stopped') : turn.notice}</p>}
+                    {/* Clickable Cited Sources */}
+                    {turn.sources && turn.sources.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-2">
+                        {turn.sources.map((src) => (
+                          <button
+                            key={src.pageId}
+                            type="button"
+                            onClick={() => onNavigatePage(src.pageId)}
+                            className="inline-flex max-w-[160px] items-center gap-1 rounded-md bg-[var(--bg-sidebar)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <FileText size={10} className="shrink-0" />
+                            <span className="truncate">{src.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Insert / Copy actions */}
+                    {!turn.error && turn.content && (
+                      <div className="mt-2 flex items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onInsertToPage(turn.content).then(() => {
+                              setInsertedId(turn.id)
+                              setTimeout(() => setInsertedId((cur) => (cur === turn.id ? null : cur)), 1600)
+                            })
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {insertedId === turn.id ? (
+                            <Check size={11} className="text-emerald-600" />
+                          ) : (
+                            <ArrowDownToLine size={11} />
+                          )}
+                          <span>{insertedId === turn.id ? t('已插入', 'Inserted') : t('插入当前页', 'Insert')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(turn.content).then(() => {
+                              setCopiedId(turn.id)
+                              setTimeout(() => setCopiedId((cur) => (cur === turn.id ? null : cur)), 1500)
+                            })
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {copiedId === turn.id ? (
+                            <Check size={11} className="text-emerald-600" />
+                          ) : (
+                            <Copy size={11} />
+                          )}
+                          <span>{copiedId === turn.id ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+
+
+          </div>
+        )}
+      </div>
+
+      {/* Composer */}
+      <div ref={footerRef} className="relative shrink-0 px-3 pt-1.5 pb-3">
+        {/* @mention Page Dropdown (Claudian style, hierarchical paths + keyboard nav) */}
+        {activePopover === 'mention' && (
+          <div className="absolute right-3 bottom-full left-3 z-30 mb-1 max-h-[240px] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-xl">
+            {filteredMentionPages.length === 0 ? (
+              <div className="px-3 py-2.5 text-center text-xs text-[var(--text-muted)]">
+                {t('没有匹配的页面', 'No matching pages')}
+              </div>
+            ) : (
+              filteredMentionPages.map((p, idx) => {
+                const highlighted = idx === mentionIndex
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      handleAttachPage(p)
+                    }}
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                      highlighted
+                        ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {p.hasChildren ? (
+                      <Folder size={13} className="shrink-0 text-[var(--text-muted)]" />
+                    ) : (
+                      <FileText size={13} className="shrink-0 text-[var(--text-muted)]" />
+                    )}
+                    <span className="truncate">{p.path ?? p.title}</span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        )}
 
         {/* Claudian-style Input Box: Attached Chips inside top + Textarea + Bottom Control Bar */}
         <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 pt-2.5 pb-2 shadow-sm focus-within:border-[var(--accent-blue)]">
@@ -1297,18 +1248,17 @@ export function AiSidebarDrawer({
 
           <textarea
             ref={textareaRef}
-            rows={3}
+            rows={2}
             value={activeTab.input}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={loading}
             placeholder={t('提问、输入 @ 引用任意页面，或让 AI 整理当前笔记…', 'Ask anything, type @ to mention pages…')}
-            className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="w-full max-h-40 resize-none [field-sizing:content] bg-transparent text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
-          {/* Compact Anchored Control Bar: Model · Effort · Fast Mode · Context Ring · Send */}
+          {/* Model, response options, permissions and send/stop */}
           <div className="mt-2 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px]">
+            <div className="flex min-w-0 items-center gap-2 text-[12px]">
               {/* Model Switcher + Anchored Menu */}
               <div className="relative">
                 {activePopover === 'model' && (
@@ -1357,111 +1307,23 @@ export function AiSidebarDrawer({
                 </button>
               </div>
 
-              {/* Reasoning Effort + Compact Vertical Anchored Menu */}
-              <div className="relative">
-                {activePopover === 'effort' && (
-                  <div className="absolute bottom-full left-1/2 z-30 mb-2 min-w-[84px] -translate-x-1/2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg">
-                    <div className="space-y-0.5">
-                      {[...EFFORT_OPTIONS].reverse().map((opt) => {
-                        const selected = effort === opt.id && !fastMode
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => void handleSelectEffort(opt.id)}
-                            className={`flex w-full items-center justify-center rounded-lg px-3 py-1.5 text-[12.5px] transition-colors ${
-                              selected
-                                ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {t(opt.zh, opt.en)}
-                          </button>
-                        )
-                      })}
-                    </div>
+              <div className="relative shrink-0">
+                <button type="button" aria-expanded={activePopover === 'context'} title={t('回复选项', 'Response options')}
+                  onClick={() => setActivePopover(activePopover === 'context' ? 'none' : 'context')}
+                  className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"><SlidersHorizontal size={15} /></button>
+                {activePopover === 'context' && <div className="absolute bottom-full left-0 z-30 mb-2 w-44 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-lg">
+                  <label className="flex items-center justify-between">{t('推理强度', 'Effort')}
+                    <select value={effort} disabled={fastMode} onChange={e => void handleSelectEffort(e.target.value as AiReasoningEffort)}>
+                      {EFFORT_OPTIONS.map(opt => <option key={opt.id} value={opt.id}>{t(opt.zh, opt.en)}</option>)}
+                    </select>
+                  </label>
+                  <label className="my-2 flex items-center justify-between">{t('快速模式', 'Fast mode')}
+                    <input type="checkbox" checked={fastMode} onChange={e => setFastMode(e.target.checked)} />
+                  </label>
+                  <div className="flex items-center justify-between text-[var(--text-secondary)]" title={formatCompactTokens(contextStats.displayedTokens) + ' / ' + formatCompactTokens(contextStats.contextWindow)}>
+                    {t('上下文估算', 'Context estimate')} <span>{contextStats.percent}%</span>
                   </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActivePopover((cur) => (cur === 'effort' ? 'none' : 'effort'))}
-                  title={t('选择推理强度', 'Select reasoning effort')}
-                  className={`inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] transition-colors hover:bg-[var(--bg-hover)] ${
-                    fastMode ? 'text-[var(--text-muted)] line-through opacity-55' : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  <span>{t('推理:', 'Effort:')}</span>
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {t(currentEffortMeta.zh, currentEffortMeta.en)}
-                  </span>
-                </button>
-              </div>
-
-              {/* Fast / Turbo Mode */}
-              <button
-                type="button"
-                onClick={() => setFastMode((v) => !v)}
-                title={t('倍速模式：精简上下文与输出，更快响应', 'Fast mode: lower latency')}
-                className={`inline-flex items-center justify-center rounded-md p-1 transition-colors ${
-                  fastMode
-                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                    : 'text-[var(--text-primary)]/80 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Zap size={13} fill={fastMode ? 'currentColor' : 'none'} strokeWidth={2} />
-              </button>
-
-              {/* Context Usage Ring + Compact Hover Pill & Click Details */}
-              <div className="group relative">
-                {activePopover !== 'context' && (
-                  <div className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium tabular-nums text-[var(--text-primary)] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-                    {formatCompactTokens(contextStats.displayedTokens)} / {formatCompactTokens(contextStats.contextWindow)}
-                  </div>
-                )}
-
-                {activePopover === 'context' && (
-                  <div className="absolute bottom-full left-1/2 z-30 mb-2 w-[215px] -translate-x-1/2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs shadow-lg">
-                    <div className="flex items-center justify-between text-[11.5px]">
-                      <span className="font-medium text-[var(--text-primary)]">{t('上下文占用', 'Context usage')}</span>
-                      <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                        {formatCompactTokens(contextStats.displayedTokens)} / {formatCompactTokens(contextStats.contextWindow)}
-                      </span>
-                    </div>
-                    <div className="mt-2 space-y-1 text-[11px] text-[var(--text-secondary)]">
-                      <div className="flex justify-between">
-                        <span>{t('当前页', 'Current page')}</span>
-                        <span className="font-mono">~{formatCompactTokens(contextStats.pageTokens)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>{t(`@引用 (${activeTab.attachedPages.length})`, `Mentioned (${activeTab.attachedPages.length})`)}</span>
-                        <span className="font-mono">~{formatCompactTokens(contextStats.attachedEst)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>{t(`对话 (${activeTab.messages.length})`, `History (${activeTab.messages.length})`)}</span>
-                        <span className="font-mono">~{formatCompactTokens(contextStats.historyTokens)}</span>
-                      </div>
-                    </div>
-                    {activeTab.messages.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleNewChatInActiveTab}
-                        className="mt-2 w-full rounded-lg border border-[var(--border-subtle)] py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        {t('归档并清空当前对话', 'Archive & clear chat')}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setActivePopover((cur) => (cur === 'context' ? 'none' : 'context'))}
-                  title={t('上下文占用', 'Context usage')}
-                  className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] font-medium tabular-nums text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <ContextRing percent={contextStats.percent} />
-                  <span>{contextStats.percent}%</span>
-                </button>
+                </div>}
               </div>
             </div>
 
@@ -1494,12 +1356,17 @@ export function AiSidebarDrawer({
 
               <button
                 type="button"
-                disabled={!activeTab.input.trim() || loading}
-                onClick={() => void sendQuestion()}
-                aria-label={t('发送', 'Send')}
+                disabled={!loading && !activeTab.input.trim()}
+                onClick={() => {
+                  const run = requests.current.get(activeTab.id)
+                  if (!run) { void sendQuestion(); return }
+                  run.stopped = true
+                  void window.topia.stopAi(run.id)
+                }}
+                aria-label={loading ? t('停止', 'Stop') : t('发送', 'Send')}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-blue)] text-white transition-opacity hover:opacity-90 disabled:opacity-35"
               >
-                <ArrowUp size={14} />
+                {loading ? <Square size={12} fill="currentColor" /> : <ArrowUp size={14} />}
               </button>
             </div>
           </div>

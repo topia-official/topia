@@ -51,6 +51,23 @@ describe('edit_blocks', () => {
     expect(engine.getBlock(anchorId)?.properties.title?.[1]).toEqual([' middle '])
   })
 
+  it('stores inline Markdown as rich text on insert, update and repair of existing literal text', () => {
+    const source = '**先判断是否需要画图。** 图的价值在于把「关系」从需要推理变成一眼可见。'
+    const legacy = engine.createBlock({ parentId, type: 'text', title: source })
+    const { blockIds: [paragraph, code] } = editBlocks(engine, { operations: [
+      { op: 'insert', parentId, text: source },
+      { op: 'insert', parentId, type: 'code', text: '**x**' },
+      { op: 'update', blockId: legacy.id, text: source }
+    ] })
+    const expected = [['先判断是否需要画图。', [['b']]], [' 图的价值在于把「关系」从需要推理变成一眼可见。']]
+    for (const id of [legacy.id, paragraph]) expect(engine.getBlock(id)?.properties.title).toEqual(expected)
+    expect(engine.getBlock(code)?.properties.title).toEqual([['**x**']])
+    editBlocks(engine, { operations: [{ op: 'update', blockId: anchorId, text: 'left **x** right' }] })
+    expect(engine.getBlock(anchorId)?.properties.title).toEqual([
+      ['left', [['b']]], [' '], ['x', [['b']]], [' '], ['right', [['i']]]
+    ])
+  })
+
   it('rejects a stale placement after an earlier move and rolls back data, history and notifications', () => {
     const destination = engine.createBlock({ parentId, type: 'toggle' })
     const original = [parentId, anchorId, destination.id].map(id => engine.getBlock(id))

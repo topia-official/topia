@@ -12,6 +12,7 @@ import { PageHeader } from './PageHeader'
 import { PageBreadcrumbs } from './PageBreadcrumbs'
 import { RecordProperties, RecordTemplatePicker, useRecordBundle } from './RecordProperties'
 import { ResizableRecordPeek } from './ResizableRecordPeek'
+import { applyToggleChange, keepNewerToggleRecords } from '../utils/toggle-change'
 import { BlockEditor, type BlockEditorActions, type BlockEditorHandle } from '@topia/editor'
 import type { DatabaseRecordSource } from '@topia/database'
 
@@ -107,23 +108,45 @@ export function RecordPeek({
     if (owner?.id !== rowId) return
     const request = ++requestId.current
     const [next, path] = await Promise.all([
-      window.topia.getBlockSubtree(rowId).catch(() => undefined),
+      window.topia.getBlockSubtree(rowId, 'page').catch(() => undefined),
       window.topia.getBreadcrumbs(rowId).catch(() => [])
     ])
     if (activeRow.current !== owner || request <= appliedRowRead.current || (!immediate && request !== requestId.current)) return
     appliedRowRead.current = request
-    const result = { rowId, subtree: next?.root.alive ? next : null, path }
-    if (immediate) flushSync(() => setLoaded(result))
-    else setLoaded(result)
+    const apply = () => setLoaded(current => ({
+      rowId,
+      subtree: keepNewerToggleRecords(next?.root.alive ? next : null, current?.subtree ?? null),
+      path
+    }))
+    if (immediate) flushSync(apply)
+    else apply()
   }, [rowId])
   useEffect(() => {
     void reloadRow()
   }, [reloadRow, refreshSignal])
 
+  const applySavedToggle = useCallback((block: BlockRecord) => {
+    setLoaded(current => {
+      if (!current) return current
+      const subtree = applyToggleChange(current.subtree, block)
+      return subtree === current.subtree ? current : { ...current, subtree }
+    })
+  }, [])
+
+  useEffect(() => window.topia.onWorkspaceChanged(({ toggleChange, blockChange }) => {
+    const single = toggleChange ?? blockChange
+    if (single) applySavedToggle(single.block)
+  }), [applySavedToggle])
+
   const scopedActions: BlockEditorActions = useMemo(() => {
     const parentOf = (afterId?: string) => afterId ? subtree?.blocks[afterId]?.parent_id ?? rowId : rowId
     return {
       ...editorActions,
+      updateBlockFormat: async (id, patch) => {
+        const block = await editorActions.updateBlockFormat(id, patch)
+        if (typeof patch.toggle_collapsed === 'boolean') flushSync(() => applySavedToggle(block))
+        return block
+      },
       formatTextRanges: async (ranges, mark, mode) => {
         await window.topia.formatTextRanges(ranges, mark, mode)
         await reloadRow(true)
@@ -131,7 +154,7 @@ export function RecordPeek({
       onPasteImage: (file, afterId) => onPasteImageToParent(file, parentOf(afterId), afterId),
       onRequestUploadAsset: (afterId, beforeId, kind) => onUploadFilesToParent(parentOf(beforeId ?? afterId), afterId, beforeId, kind)
     }
-  }, [editorActions, onPasteImageToParent, onUploadFilesToParent, reloadRow, rowId, subtree])
+  }, [applySavedToggle, editorActions, onPasteImageToParent, onUploadFilesToParent, reloadRow, rowId, subtree])
 
   useLayoutEffect(() => {
     const element = dialog.current

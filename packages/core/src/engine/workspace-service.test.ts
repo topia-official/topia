@@ -57,6 +57,24 @@ describe('TopiaEngine & TransactionEngine', () => {
     expect(engine.getSpaces()[0]).toMatchObject({ id: space.id, name: space.name, pages: space.pages })
   })
 
+  it('reports a single toggle change for disclosure, undo and redo', () => {
+    const parentId = engine.getSpaces()[0].pages[0]
+    const toggle = engine.createBlock({ parentId, type: 'toggle_header_2', format: { block_color: 'blue' } })
+    const events: WorkspaceChangeEvent[] = []
+    engine.subscribe(event => events.push(event))
+
+    engine.updateBlockFormat(toggle.id, { toggle_collapsed: true })
+    expect(events.at(-1)?.toggleChange).toEqual({ block: engine.getBlock(toggle.id), canUndo: true, canRedo: false })
+    engine.undo()
+    expect(events.at(-1)?.toggleChange).toEqual({ block: engine.getBlock(toggle.id), canUndo: true, canRedo: true })
+    expect(engine.getBlock(toggle.id)?.format).toEqual(toggle.format)
+    engine.redo()
+    expect(events.at(-1)?.toggleChange?.block.format).toEqual({ ...toggle.format, toggle_collapsed: true })
+
+    engine.updateBlockFormat(toggle.id, { toggle_collapsed: false, block_color: 'red' })
+    expect(events.at(-1)?.toggleChange).toBeUndefined()
+  })
+
   it('changes and removes a workspace icon with undo', () => {
     const space = engine.getSpaces()[0]
     engine.setSpaceIcon(space.id, ' 🚀 ')
@@ -883,7 +901,12 @@ describe('TopiaEngine & TransactionEngine', () => {
       format: { synced_source_id: syncedOrigin.id }
     })
 
-    const subtree = engine.getBlockSubtree(targetPage.id)
+    const nested = engine.createPage({parentId:targetPage.id,parentTable:'block',title:'Nested'})
+    const nestedText = engine.createBlock({parentId:nested.id,type:'text',title:'Nested body'})
+    expect(engine.getBlockSubtree(targetPage.id)?.blocks[nestedText.id]).toBeDefined()
+    const subtree = engine.getBlockSubtree(targetPage.id, 'page')
+    expect(subtree?.blocks[nested.id]).toBeDefined()
+    expect(subtree?.blocks[nestedText.id]).toBeUndefined()
     expect(subtree?.blocks[syncedRef.id]).toBeDefined()
     expect(subtree?.blocks[syncedOrigin.id]).toBeDefined()
     expect(subtree?.blocks[syncedChild.id]).toBeDefined()

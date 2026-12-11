@@ -33,7 +33,7 @@ it('imports actual GFM cells, alignment, inline links, and tables nested in list
   writeFileSync(join(source, 'Referenced.md'), '# Referenced\n\n目标页面')
   writeFileSync(join(source, 'Notes.md'), [
     '# Notes', '', '导语', '| 名称 | 说明 | 数值 |', '| :--- | :---: | ---: |',
-    '| **重点** | `a\\|b` &amp; 字符<br />第二行 | 23 |',
+    '| **重点** | `a\\|b` &amp; 字符<br />第二行 | 1**°** / 1% |',
     '| [目标](Referenced.md) | 仅两列 |', '## 下一节', '',
     '- 嵌套段落', '    | 单列 |', '    | ------- |', '    | 可编辑 |', '',
     '坏表 | 列数', '| --- |', '',
@@ -51,6 +51,7 @@ it('imports actual GFM cells, alignment, inline links, and tables nested in list
   expect(rows).toHaveLength(3)
   expect(rows.every(row => row.type === 'table_row' && row.parent_id === table.id)).toBe(true)
   expect(simpleTableCell(rows[1], 'col_1')).toEqual([['重点', [['b']]]])
+  expect(simpleTableCell(rows[1], 'col_3')).toEqual([['1'], ['°', [['b']]], [' / 1%']])
   expect(simpleTableCell(rows[1], 'col_2')[0]).toEqual(['a|b', [['c']]])
   expect(richTextToPlainText(simpleTableCell(rows[1], 'col_2'))).toBe('a|b & 字符\n第二行')
   const target = engine.getPageTree().find(page => page.title === 'Referenced')!.id

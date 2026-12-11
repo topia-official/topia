@@ -12,8 +12,10 @@ export function normalizeSlashQuery(query: string): string {
 export function slashQueryAtEnd(text: string): string | undefined {
   const multiWord = /(?:^|\s)\/([^/\r\n]+)$/u.exec(text)?.[1]
   if (multiWord?.match(/[ \t\u00a0\u3000]/u)) {
-    const first = normalizeSlashQuery(multiWord).split(' ')[0]
+    const query = normalizeSlashQuery(multiWord)
+    const first = query.split(' ')[0]
     if (first === 'turn' || first === 'color' || first === 'colour' || first === 'link' || first === 'mention' ||
+        ['simple table', 'table view', 'table of contents'].some(term => term.startsWith(query)) ||
         EDITOR_TEXT_COLORS.some(color => color.id === first || colorAliases[color.id] === first)) {
       return multiWord
     }

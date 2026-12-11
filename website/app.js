@@ -1,5 +1,5 @@
 const REPO = 'topia-official/topia'
-const FALLBACK_VERSION = 'v0.1.0'
+const FALLBACK_VERSION = 'v0.2.0'
 
 const I18N = {
   en: {
@@ -335,7 +335,7 @@ async function fetchLatestRelease() {
     }
     updateReleaseUI()
   } catch {
-    // Keep fallback v0.1.0 URLs silently
+    // Keep fallback v0.2.0 URLs silently
   }
 }
 

@@ -1,13 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
-import { editBlocks, editBlocksDefinition } from './block-tools.js'
+import { blockText, editBlocks, editBlocksDefinition } from './block-tools.js'
 import { getDatabase, getDatabaseDefinition, queryDatabase, queryDatabaseDefinition, updateDatabaseRow } from './database-tools.js'
 import { appendMarkdownBlocks } from './markdown-content.js'
 import {
   exportPageToMarkdown,
   headingLevel,
-  plainTextToRichText,
   richTextToPlainText,
   type BlockRecord,
   type BlockType,
@@ -132,7 +131,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         blockId: { type: 'string', description: 'Target block UUID' },
-        title: { type: 'string', description: 'New plain text content' },
+        title: { type: 'string', description: 'New text content. Paragraphs support inline Markdown such as **bold**.' },
         type: { type: 'string', description: 'Optional new block type' },
         checked: { type: 'boolean', description: 'For to_do blocks: checked state' }
       },
@@ -599,7 +598,9 @@ function dispatchToolCall(
       }
       const patch: Record<string, unknown> = {}
       if (typeof args.title === 'string') {
-        patch.title = plainTextToRichText(args.title)
+        const block = engine.getBlock(blockId)
+        if (!block?.alive) throw new Error(`Block not found: ${blockId}`)
+        patch.title = blockText(block.type, args.title, block.properties.title)
       }
       if (typeof args.checked === 'boolean') {
         patch.checked = [[args.checked ? 'Yes' : 'No']]

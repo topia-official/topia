@@ -1,12 +1,46 @@
 import { decodeHTMLStrict } from 'entities'
-import { Lexer, type Token } from 'marked'
+import { Lexer, type MarkedOptions, type Token } from 'marked'
 import type { RichText, RichTextDecoration } from '../types/block.js'
 import type { ImportedLink } from './import-markdown.js'
+import { webBookmarkUrl } from '../media.js'
 
 type ResolveLink = (href: string) => ImportedLink
 
+// The editor accepts bold symbols right after a word or number, such as 1**°**.
+// Match those spans before the regular lexer while retaining its code/escape handling.
+export const markdownLexerOptions: MarkedOptions = {
+  gfm: true,
+  extensions: {
+    renderers: {},
+    childTokens: {},
+    startInline: [source => {
+      const index = source.indexOf('**')
+      return index < 0 ? undefined : index
+    }],
+    inline: [source => {
+      const span = /^\*\*((?:(?![*<>`\\])[\p{P}\p{S}])+)\*\*(?!\*)/u.exec(source)
+      if (span) return { type: 'strong', raw: span[0], text: span[1], tokens: [{ type: 'text', raw: span[1], text: span[1] }] }
+    }]
+  }
+}
+
 export function markdownRichText(text: string, resolve: ResolveLink): RichText {
-  return inlineMarkdownTokens(Lexer.lexInline(text, { gfm: true }), resolve)
+  return inlineMarkdownTokens(Lexer.lexInline(text, markdownLexerOptions), resolve)
+}
+
+export function pastedMarkdownRichText(text: string): RichText | undefined {
+  if (!/[*_~`\[]/.test(text)) return
+  const tokens = Lexer.lexInline(text, markdownLexerOptions)
+  const explicit = tokens.some(token => ['strong', 'em', 'del', 'codespan'].includes(token.type) ||
+    (token.type === 'link' && token.raw.startsWith('[')))
+  if (!explicit) return
+  const value = inlineMarkdownTokens(tokens, resolvePastedMarkdownLink)
+  return value.some(([, marks]) => marks?.length) ? value : undefined
+}
+
+export function resolvePastedMarkdownLink(href: string): ImportedLink {
+  const url = webBookmarkUrl(href)
+  return url ? { kind: 'url', value: url } : { kind: 'missing', value: href }
 }
 
 export function inlineMarkdownTokens(tokens: Token[], resolve: ResolveLink, marks: RichTextDecoration[] = []): RichText {

@@ -1,18 +1,20 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Ellipsis, ImageUp, Maximize2, Type } from 'lucide-react'
+import { Copy, Ellipsis, ImageUp, Maximize2, Type } from 'lucide-react'
 import { registerDismissibleLayer } from '@topia/core/overlay'
 import { moveMenuFocus, useMenuPosition } from '../menus/menu-hooks.js'
 
 interface Props {
   accept?: string
   hasCaption?: boolean
+  onCopy?: () => void
+  copying?: boolean
   onCaption?: () => void
   onPreview?: () => void
   onReplace?: (file: File) => Promise<void>
   onError?: (error: unknown) => void
 }
 
-export function MediaActionsMenu({ accept, hasCaption, onCaption, onPreview, onReplace, onError }: Props) {
+export function MediaActionsMenu({ accept, hasCaption, onCopy, copying, onCaption, onPreview, onReplace, onError }: Props) {
   const [open, setOpen] = useState(false)
   const [replacing, setReplacing] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -31,7 +33,7 @@ export function MediaActionsMenu({ accept, hasCaption, onCaption, onPreview, onR
     return registerDismissibleLayer(root.current, { onDismiss: reason => close(reason === 'escape') })
   }, [open])
 
-  if (!onCaption && !onPreview && !onReplace) return null
+  if (!onCopy && !onCaption && !onPreview && !onReplace) return null
   return <div className="relative" ref={root} onBlur={event => {
     if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) close(false)
   }}>
@@ -41,6 +43,9 @@ export function MediaActionsMenu({ accept, hasCaption, onCaption, onPreview, onR
     {open && <MediaMenuPanel id={id} trigger={trigger}>
       {onPreview && <button type="button" className={item} onClick={() => { close(true); onPreview() }}>
         <Maximize2 size={14} aria-hidden /> 查看大图
+      </button>}
+      {onCopy && <button type="button" disabled={copying} className={item} onClick={() => { close(true); onCopy() }}>
+        <Copy size={15} aria-hidden /> 复制图片
       </button>}
       {onCaption && <button type="button" className={item} onClick={() => { close(true); onCaption() }}>
         <Type size={15} aria-hidden /> {hasCaption ? '编辑说明' : '添加说明'}

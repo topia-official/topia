@@ -2,13 +2,12 @@ import { decodeHTMLStrict } from 'entities'
 import { Lexer, type Tokens } from 'marked'
 import { isSimpleTableColor } from '../engine/simple-table-grid.js'
 import type { TopiaEngine } from '../engine/workspace-service.js'
-import type { BlockFormat, RichText, SimpleTableCellColors, SimpleTableRange } from '../types/block.js'
-import { inlineMarkdownTokens } from './markdown-inline.js'
+import type { BlockFormat, ClipboardSimpleTable, RichText, SimpleTableCellColors, SimpleTableRange } from '../types/block.js'
+import { inlineMarkdownTokens, markdownLexerOptions, resolvePastedMarkdownLink } from './markdown-inline.js'
 import type { TransactionAuthor } from '../types/transaction.js'
 import type { ImportedLink } from './import-markdown.js'
 
 type ResolveLink = (href: string) => ImportedLink
-const lexerOptions = { gfm: true } as const
 
 interface MarkdownTableStart {
   start: number
@@ -29,12 +28,28 @@ function tableStart(lines: string[], index: number): MarkdownTableStart | undefi
   if (!header?.includes('|') || !separator?.includes('-') || !/^[\t :|\-]+$/.test(separator)) return
   const indent = /^[\t ]*/.exec(header)![0]
   if (!separator.startsWith(indent)) return
-  const token = Lexer.lex(header.slice(indent.length) + '\n' + separator.slice(indent.length), lexerOptions)[0]
+  const token = Lexer.lex(header.slice(indent.length) + '\n' + separator.slice(indent.length), markdownLexerOptions)[0]
   if (token?.type === 'table') return { start, indent, metadata }
 }
 
 export function startsMarkdownTable(lines: string[], index: number): boolean {
   return Boolean(tableStart(lines, index))
+}
+
+export function pastedMarkdownTable(text: string): ClipboardSimpleTable | undefined {
+  const source = text.trim()
+  if (!source.includes('|') || !startsMarkdownTable(source.split(/\r?\n/), 0)) return
+  const tokens = Lexer.lex(source, markdownLexerOptions).filter(token => token.type !== 'space')
+  if (tokens.length !== 1 || tokens[0].type !== 'table') return
+  const table = tokens[0] as Tokens.Table
+  if (table.header.length * (table.rows.length + 1) > 25_000) return
+  return {
+    columns: table.align.map(alignment => alignment ? { alignment } : {}),
+    rows: [table.header, ...table.rows].map(row => row.map(cell => ({
+      value: inlineMarkdownTokens(cell.tokens, resolvePastedMarkdownLink)
+    }))),
+    merges: [], headerRow: true, headerColumn: false, fitWidth: false
+  }
 }
 
 function jsonArray(value: string | undefined): unknown[] {
@@ -87,7 +102,7 @@ export function importMarkdownTable(engine: TopiaEngine, parentId: string, lines
   let end = start + 2
   while (end < lines.length && lines[end].trim() && lines[end].startsWith(indent)) end++
   const source = lines.slice(start, end).map(line => line.slice(indent.length)).join('\n')
-  const token = Lexer.lex(source, lexerOptions)[0] as Tokens.Table
+  const token = Lexer.lex(source, markdownLexerOptions)[0] as Tokens.Table
   if (token?.type !== 'table') return
   let next = start + token.raw.replace(/\n+$/, '').split('\n').length
   if (metadata) {
@@ -105,7 +120,7 @@ export function importMarkdownTable(engine: TopiaEngine, parentId: string, lines
   const columns = token.header.map((_, i) => 'col_' + (i + 1))
   const rows = (headerRow ? [token.header, ...token.rows] : token.rows).map(row => row.map((cell, c) => {
     const decorated = headerColumn && c === 0 ? /^<strong>([\s\S]*)<\/strong>$/.exec(cell.text) : undefined
-    return inlineMarkdownTokens(decorated ? Lexer.lexInline(decorated[1], lexerOptions) : cell.tokens, resolve)
+    return inlineMarkdownTokens(decorated ? Lexer.lexInline(decorated[1], markdownLexerOptions) : cell.tokens, resolve)
   }))
   const format: BlockFormat = { table_block_column_order: columns, table_block_header_row: headerRow }
   if (headerColumn) format.table_block_header_column = true

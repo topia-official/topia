@@ -2,6 +2,7 @@ import { collectHistoryPages, indexHistoryPages, ownerLookup } from './page-hist
 import { randomUUID } from 'node:crypto'
 import type { SqliteDatabase } from '../db/database.js'
 import {
+  isToggleBlock,
   pageMentionLabel,
   richTextToPlainText,
   type BlockType,
@@ -176,7 +177,7 @@ export class TransactionEngine {
     const recordUndo = input.recordUndo ?? author !== 'system'
     const now = Date.now()
 
-    const { txRecord, changeEvent } = this.executeOperations(
+    const { txRecord, changeEvent, toggleBlock, singleBlock } = this.executeOperations(
       txId,
       author,
       label,
@@ -185,7 +186,7 @@ export class TransactionEngine {
     )
 
     this.updateHistory(txRecord, recordUndo)
-    this.eventBus.emit(changeEvent)
+    this.emitChange(changeEvent, toggleBlock, singleBlock)
     return txRecord
   }
 
@@ -199,6 +200,15 @@ export class TransactionEngine {
     this.undoStack.push(record)
     if (this.undoStack.length > MAX_UNDO_STACK) this.undoStack.shift()
     this.redoStack.length = 0
+  }
+
+  private emitChange(event: WorkspaceChangeEvent, toggleBlock?: BlockRecord, singleBlock?: BlockRecord): void {
+    if (toggleBlock) {
+      event.toggleChange = { block: toggleBlock, canUndo: this.canUndo, canRedo: this.canRedo }
+    } else if (singleBlock) {
+      event.blockChange = { block: singleBlock, canUndo: this.canUndo, canRedo: this.canRedo }
+    }
+    this.eventBus.emit(event)
   }
 
   /** Execute synchronous importer commands as one durable edit and one notification. */
@@ -215,12 +225,12 @@ export class TransactionEngine {
   runGrouped<T>(author: TransactionAuthor, label: string, execute: () => T, recordUndo = author !== 'system'): T {
     if (this.commandCollector) throw new Error('Nested transaction groups are not supported')
     let result!: T
-    const { txRecord, changeEvent } = this.executeOperations(
+    const { txRecord, changeEvent, toggleBlock, singleBlock } = this.executeOperations(
       randomUUID(), author, label, [], Date.now(), () => { result = execute() }
     )
     if (txRecord.operations.length) {
       this.updateHistory(txRecord, recordUndo)
-      this.eventBus.emit(changeEvent)
+      this.emitChange(changeEvent, toggleBlock, singleBlock)
     }
     return result
   }
@@ -231,7 +241,7 @@ export class TransactionEngine {
 
     const now = Date.now()
     const undoTxId = randomUUID()
-    const { txRecord, changeEvent } = this.executeOperations(
+    const { txRecord, changeEvent, toggleBlock, singleBlock } = this.executeOperations(
       undoTxId,
       'user',
       `Undo: ${target.label || target.id}`,
@@ -241,7 +251,7 @@ export class TransactionEngine {
 
     this.undoStack.pop()
     this.redoStack.push(target)
-    this.eventBus.emit(changeEvent)
+    this.emitChange(changeEvent, toggleBlock, singleBlock)
     return txRecord
   }
 
@@ -251,7 +261,7 @@ export class TransactionEngine {
 
     const now = Date.now()
     const redoTxId = randomUUID()
-    const { txRecord, changeEvent } = this.executeOperations(
+    const { txRecord, changeEvent, toggleBlock, singleBlock } = this.executeOperations(
       redoTxId,
       'user',
       `Redo: ${target.label || target.id}`,
@@ -261,7 +271,7 @@ export class TransactionEngine {
 
     this.redoStack.pop()
     this.undoStack.push(target)
-    this.eventBus.emit(changeEvent)
+    this.emitChange(changeEvent, toggleBlock, singleBlock)
     return txRecord
   }
 
@@ -322,7 +332,7 @@ export class TransactionEngine {
     operations: Operation[],
     now: number,
     groupedCommands?: () => void
-  ): { txRecord: TransactionRecord; changeEvent: WorkspaceChangeEvent } {
+  ): { txRecord: TransactionRecord; changeEvent: WorkspaceChangeEvent; toggleBlock?: BlockRecord; singleBlock?: BlockRecord } {
     const inverseOpsReversed: Operation[] = []
     const changedSets: Record<TableName, Set<string>> = {
       block: new Set(),
@@ -482,6 +492,26 @@ export class TransactionEngine {
       timestamp: now
     }
 
+    const [operation] = operations
+    // Undo may remove the property when the toggle originally used the default.
+    if (operations.length === 1 && operation.table === 'block' && changedSets.block.size === 1 &&
+        operation.path.length === 2 && operation.path[0] === 'format' && operation.path[1] === 'toggle_collapsed' &&
+        (operation.command === 'set' || operation.command === 'delete')) {
+      const block = this.readBlockRow(operation.id)
+      if (block?.alive && isToggleBlock(block.type)) return { txRecord, changeEvent, toggleBlock: block }
+    }
+    // Single-block property edits (typing in paragraphs, lists, headings, simple table cells)
+    // can be patched in-place in O(1) without reloading the full page subtree or sidebar tree.
+    if (operations.length >= 1 && changedSets.block.size === 1 &&
+        changedSets.collection.size === 0 && changedSets.collection_view.size === 0 &&
+        changedSets.space.size === 0 && changedSets.comment.size === 0 &&
+        operations.every(op => op.table === 'block' && op.id === operation.id && op.path[0] === 'properties')) {
+      const block = this.readBlockRow(operation.id)
+      if (block?.alive && block.parent_table === 'block' &&
+          !['page', 'collection_view_page', 'collection_view', 'synced_block'].includes(block.type)) {
+        return { txRecord, changeEvent, singleBlock: block }
+      }
+    }
     return { txRecord, changeEvent }
   }
 
@@ -826,6 +856,13 @@ export class TransactionEngine {
   private readBlockRow(id: string): BlockRecord | undefined {
     const row = this.db.get<StoredBlock>('SELECT * FROM blocks WHERE id = ?', id)
     return row && decodeBlock(row)
+  }
+
+  getLiveBlocks(ids: string[]): BlockRecord[] {
+    return this.db.all<StoredBlock>(
+      'SELECT b.* FROM json_each(?) ids CROSS JOIN blocks b ON b.id = ids.value WHERE b.alive = 1 ORDER BY ids.key',
+      JSON.stringify(ids)
+    ).map(decodeBlock)
   }
 
   getCollectionRows(collectionId: string, includeTrashed = false, includeTemplates = false): BlockRecord[] {

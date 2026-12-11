@@ -52,4 +52,5 @@ export { exportPageToMarkdown, exportWorkspaceToDirectory, createWorkspaceBackup
 export { importPageBody, type ImportedLink } from './io/import-markdown.js'
 export { importWorkspaceDirectory, type WorkspaceImportReport } from './io/workspace-importer.js'
 
-export { audioMimeType, bookmarkBlockUrl, bookmarkTitleUrl, externalLinkUrl, imageMimeType, MAX_CLIPBOARD_IMAGE_PIXELS, MEDIA_FILE_ACCEPT, pdfMimeType, videoMimeType, webBookmarkUrl } from './media.js'
+export { audioMimeType, bookmarkBlockUrl, bookmarkTitleUrl, externalLinkUrl, imageMimeType, MAX_CLIPBOARD_IMAGE_PIXELS, MEDIA_FILE_ACCEPT, pdfMimeType, SVG_CONTENT_POLICY, SVG_MIME_TYPE, videoMimeType, webBookmarkUrl } from './media.js'
+export { buildPublishedPage, type PublishedNode, type PublishedPage } from './io/published-page.js'

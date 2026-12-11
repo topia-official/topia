@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Archive, CalendarDays, Check, ChevronDown, Flower2, FolderOpen, Info, Keyboard, Monitor, Moon, PanelLeft, Puzzle, Search, Settings2, Sparkles, Sun, UserRound, X } from 'lucide-react'
+import { Archive, CalendarDays, Check, ChevronDown, Flower2, Globe, FolderOpen, Info, Keyboard, Monitor, Moon, PanelLeft, Puzzle, Search, Settings2, Sparkles, Sun, UserRound, X } from 'lucide-react'
 import type { SpaceRecord } from '@topia/core'
+import { MEDIA_FILE_ACCEPT } from '@topia/core/shared'
 import { useUiText, type UiLanguage } from '@topia/core/ui-language'
 import { formatClock, formatDate } from '@topia/database'
 import { attachDialogLightDismissFallback } from '../utils/dialog-fallback'
@@ -12,6 +13,7 @@ import { SettingsData } from './SettingsData'
 import { WorkspaceAvatar } from './WorkspaceAvatar'
 import { WorkspaceCloudSyncCard } from './WorkspaceCloudSyncCard'
 import { CssSnippetsSettingsSection } from './CssSnippetsHost'
+import { SettingsSharing } from './SettingsSharing'
 import { SettingsAi } from './SettingsAi'
 import { SettingsAbout } from './SettingsAbout'
 import { SettingsPlugins } from './SettingsPlugins'
@@ -29,6 +31,7 @@ const sections = [
   { id: 'plugins', title: '第三方插件', english: 'Plugins', icon: Puzzle, search: '插件 扩展 第三方 安全模式 plugin extension community safe mode' },
   { id: 'workspace', title: '工作区', english: 'Workspace', icon: FolderOpen, search: '工作区名称 工作区头像 重命名 本地工作区目录 路径 存储 icon storage path' },
   { id: 'sidebar', title: '侧栏', english: 'Sidebar', icon: PanelLeft, search: '折叠 收藏 固定视图 private favorites groups' },
+  { id: 'sharing', title: '网页分享', english: 'Web sharing', icon: Globe, search: '发布 链接 服务地址 密钥 测试连接 published pages share publish key endpoint' },
   { id: 'data', title: '数据与备份', english: 'Data & backups', icon: Archive, search: '导入 导出 markdown 快照 import export backup snapshot' },
   { id: 'about', title: '关于与更新', english: 'About & Updates', icon: Info, search: '关于 版本 检查更新 升级 开源 github release version update about' },
   { id: 'shortcuts', title: '快捷键', english: 'Keyboard shortcuts', icon: Keyboard, search: '键盘 热键 shortcut hotkey' }
@@ -37,11 +40,12 @@ const sections = [
 type Section = typeof sections[number]['id']
 const sectionGroups: readonly { title: string; english: string; ids: readonly Section[] }[] = [
   { title: '个人', english: 'Personal', ids: ['profile', 'preferences', 'ai', 'plugins'] },
-  { title: '工作区管理', english: 'Workspace tools', ids: ['workspace', 'sidebar', 'data'] },
+  { title: '工作区管理', english: 'Workspace tools', ids: ['workspace', 'sidebar', 'sharing', 'data'] },
   { title: '帮助', english: 'Help', ids: ['about', 'shortcuts'] }
 ]
 
 interface SettingsDialogProps {
+  initialSection?: Section
   open: boolean
   space?: SpaceRecord
   workspacePath: string
@@ -127,7 +131,7 @@ function ProfileForm({ profile, busy, onSave }: {
       <Avatar profile={{ name: name.trim(), avatar: preview ?? avatar }} size="size-16 text-2xl" />
       <div className="min-w-0 flex-1">
         <div className="mb-2 truncate text-sm font-medium">{photo?.name ?? t('头像', 'Profile picture')}</div>
-        <input ref={picker} type="file" aria-label={t('选择头像文件', 'Choose a profile picture')} accept="image/*" hidden
+        <input ref={picker} type="file" aria-label={t('选择头像文件', 'Choose a profile picture')} accept={MEDIA_FILE_ACCEPT.image} hidden
           onChange={event => {
             const next = event.target.files?.[0]
             if (next) setPhoto(next)
@@ -209,10 +213,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
       setStatus(undefined)
       return
     }
+    if (props.initialSection) { setSelected(props.initialSection); setQuery('') }
     if (!dialog.open) dialog.showModal()
     searchRef.current?.focus({ preventScroll: true })
     void window.topia.getAppVersion?.().then(setVersion).catch(() => {})
-  }, [open])
+  }, [open, props.initialSection])
 
   useEffect(() => { scroller.current?.scrollTo(0, 0) }, [section])
 
@@ -514,6 +519,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               </SettingRow>
             )}
           </div>}
+          {open && section === 'sharing' && <SettingsSharing key={workspacePath} />}
           {section === 'data' && <SettingsData />}
           {section === 'about' && <SettingsAbout version={version} />}
           {section === 'shortcuts' && <Shortcuts version={version} />}

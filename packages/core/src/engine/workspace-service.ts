@@ -372,35 +372,26 @@ export class TopiaEngine {
     return this.tx.getRecord<BlockRecord>('block', id)
   }
 
-  getBlockSubtree(rootId: string): BlockSubtree | undefined {
+  getBlockSubtree(rootId: string, scope: 'full' | 'page' = 'full'): BlockSubtree | undefined {
     const root = this.getBlock(rootId)
     if (!root) return undefined
 
     const blocks: Record<string, BlockRecord> = { [root.id]: root }
-    const queue: BlockRecord[] = [root]
-
-    while (queue.length > 0) {
-      const current = queue.shift()!
-      for (const childId of current.content) {
-        if (blocks[childId]) continue
-        const child = this.getBlock(childId)
-        if (!child || !child.alive) continue
-        blocks[child.id] = child
-        queue.push(child)
+    const seen = new Set([root.id])
+    let level = [root]
+    while (level.length) {
+      const next = new Set<string>()
+      for (const block of level) {
+        if (scope === 'page' && block !== root && (block.type === 'page' || block.type === 'collection_view_page')) continue
+        for (const id of block.content) if (!seen.has(id)) next.add(id)
+        const source = block.type === 'synced_reference' && block.format.synced_source_id
+        if (source && !seen.has(source)) next.add(source)
       }
-      // Also include source subtree for synced_reference blocks
-      if (current.type === 'synced_reference' && current.format.synced_source_id) {
-        const sourceId = current.format.synced_source_id
-        if (!blocks[sourceId]) {
-          const source = this.getBlock(sourceId)
-          if (source && source.alive) {
-            blocks[source.id] = source
-            queue.push(source)
-          }
-        }
-      }
+      if (!next.size) break
+      for (const id of next) seen.add(id)
+      level = this.tx.getLiveBlocks([...next])
+      for (const block of level) blocks[block.id] = block
     }
-
     return { root, blocks }
   }
 
@@ -1087,12 +1078,15 @@ export class TopiaEngine {
     formatPatch: BlockFormat,
     author: TransactionAuthor = 'user'
   ): BlockRecord {
+    const collapsed = formatPatch.toggle_collapsed
+    const block = typeof collapsed === 'boolean' && Object.keys(formatPatch).length === 1 ? this.getBlock(blockId) : undefined
+    const disclosureOnly = block?.alive && isToggleBlock(block.type)
     const update: Operation = {
       table: 'block',
       id: blockId,
-      path: ['format'],
-      command: 'update',
-      args: formatPatch
+      path: disclosureOnly ? ['format', 'toggle_collapsed'] : ['format'],
+      command: disclosureOnly ? 'set' : 'update',
+      args: disclosureOnly ? collapsed : formatPatch
     }
     this.tx.commit({
       author,
@@ -5659,6 +5653,9 @@ export class TopiaEngine {
       const nextSource = AssetStore.getProtocolUrl(asset.id)
       if (source === nextSource && title === filename) return block
       this.tx.commit({ author: 'user', operations: [
+        ...(block.type === 'file' && type === 'image'
+          ? [{ table: 'block', id: blockId, path: ['type'], command: 'set', args: 'image' } satisfies Operation]
+          : []),
         { table: 'block', id: blockId, path: ['properties'], command: 'update',
           args: { source: plainTextToRichText(nextSource), title: plainTextToRichText(filename) } },
         { table: 'block', id: blockId, path: ['format', 'display_source'], command: 'set', args: nextSource }

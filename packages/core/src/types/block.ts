@@ -34,6 +34,7 @@ export type BlockType =
   | 'pdf'
   | 'bookmark'
   | 'embed'
+  | 'html'
   | 'column_list'
   | 'column'
   | 'synced_block'

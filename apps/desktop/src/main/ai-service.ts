@@ -1,8 +1,10 @@
+import { readChatStream, type RawChatPayload } from './ai-stream'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { TopiaEngine } from '@topia/core'
-import { handleMcpToolCall, availableMcpTools } from '../../../mcp/src/tools'
+import { richTextToPlainText, type TopiaEngine } from '@topia/core'
+import { handleMcpToolCall, availableMcpTools, WRITE_TOOLS } from '../../../mcp/src/tools'
 import type {
+  AiProgress,
   AiCompletionRequest,
   AiCompletionResult,
   AiConfig,
@@ -183,47 +185,12 @@ export async function fetchAiModels(config: AiConfig): Promise<string[]> {
 async function sendChatRequest(
   url: string,
   headers: Record<string, string>,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<Response> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-  try {
-    return await fetch(url, {
-      method: 'POST',
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify(body)
-    })
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-interface OpenAiToolCall {
-  id: string
-  type: 'function'
-  function: {
-    name: string
-    arguments: string
-  }
-}
-
-interface RawChatPayload {
-  model?: string
-  choices?: Array<{
-    message?: {
-      role?: string
-      content?: string | null
-      reasoning_content?: string
-      reasoning?: string
-      tool_calls?: OpenAiToolCall[]
-    }
-  }>
-  usage?: {
-    prompt_tokens?: number
-    completion_tokens?: number
-    total_tokens?: number
-  }
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  return fetch(url, { method: 'POST', headers, body: JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
 }
 
 function buildOpenAiTools(allowEdit: boolean) {
@@ -254,6 +221,8 @@ function summarizeToolCall(name: string, args: Record<string, unknown>, ok: bool
       return 'Appended content to page'
     case 'replace_page_content':
       return 'Rewrote & reformatted page content'
+    case 'edit_blocks':
+      return 'Edited workspace blocks'
     case 'update_block':
       return 'Updated block content'
     case 'move_page':
@@ -288,7 +257,9 @@ function summarizeToolCall(name: string, args: Record<string, unknown>, ok: bool
 async function callOpenAiCompatible(
   config: AiConfig,
   request: AiCompletionRequest,
-  engine?: TopiaEngine
+  engine?: TopiaEngine,
+  signal?: AbortSignal,
+  emit?: (progress: AiProgress) => void
 ): Promise<AiCompletionResult> {
   const targetModel = request.model?.trim() || config.model.trim()
   if (!config.baseUrl.trim()) throw new Error('Please configure API Base URL first')
@@ -314,44 +285,41 @@ async function callOpenAiCompatible(
   }))
   const executedTools: AiToolCallRecord[] = []
   let combinedReasoning = ''
+  let precedingText = ''
+  let useStream = Boolean(emit)
   let lastModel = targetModel
   let lastUsage: AiCompletionResult['usage']
 
   const MAX_TOOL_ROUNDS = 6
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    signal?.throwIfAborted()
     const baseBody: Record<string, unknown> = {
       model: targetModel,
       messages: conversation,
       ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
-      ...(toolsEnabled && openAiTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
-      stream: false
+      ...(toolsEnabled && openAiTools && round < MAX_TOOL_ROUNDS - 1 ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+      stream: useStream
     }
     if (!isReasoningModel) {
       baseBody.temperature = request.temperature ?? 0.4
     }
 
     const bodyWithEffort = effort !== 'off' ? { ...baseBody, reasoning_effort: effort } : baseBody
-    let res = await sendChatRequest(url, headers, bodyWithEffort)
+    let res = await sendChatRequest(url, headers, bodyWithEffort, signal)
 
-    // Fallback 1: provider rejects `reasoning_effort`
-    if (!res.ok && (res.status === 400 || res.status === 422) && effort !== 'off') {
-      res = await sendChatRequest(url, headers, baseBody)
+    const unsupported = () => res.status === 400 || res.status === 422
+    // Retry a rejected option only before receiving an accepted completion.
+    if (unsupported() && useStream && /stream/i.test(await res.clone().text())) {
+      useStream = false
+      baseBody.stream = false
+      res = await sendChatRequest(url, headers, { ...bodyWithEffort, stream: false }, signal)
     }
-
-    // Fallback 2: provider/model rejects `tools` (e.g., certain reasoning/local models)
-    if (!res.ok && (res.status === 400 || res.status === 422) && toolsEnabled) {
+    if (unsupported() && effort !== 'off') res = await sendChatRequest(url, headers, baseBody, signal)
+    if (unsupported() && baseBody.tools) {
       toolsEnabled = false
-      const plainBody: Record<string, unknown> = {
-        model: targetModel,
-        messages: conversation,
-        ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
-        stream: false
-      }
-      if (!isReasoningModel) {
-        plainBody.temperature = request.temperature ?? 0.4
-      }
-      res = await sendChatRequest(url, headers, plainBody)
+      const { tools, tool_choice, ...plain } = baseBody
+      res = await sendChatRequest(url, headers, plain, signal)
     }
 
     if (!res.ok) {
@@ -366,7 +334,10 @@ async function callOpenAiCompatible(
       throw new Error(detail)
     }
 
-    const payload = (await res.json()) as RawChatPayload
+    const payload: RawChatPayload = emit && res.headers.get('content-type')?.includes('text/event-stream')
+      ? await readChatStream(res, emit)
+      : await res.json()
+    signal?.throwIfAborted()
     const msg = payload.choices?.[0]?.message
     lastModel = payload.model || targetModel
     if (payload.usage) {
@@ -384,27 +355,37 @@ async function callOpenAiCompatible(
     const toolCalls = msg?.tool_calls
     if (toolsEnabled && engine && Array.isArray(toolCalls) && toolCalls.length > 0 && round < MAX_TOOL_ROUNDS - 1) {
       conversation.push({
+        ...(msg?.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
         role: 'assistant',
         content: msg?.content ?? null,
         tool_calls: toolCalls
       })
 
+      if (emit && msg?.content) {
+        precedingText += msg.content + '\n\n'
+        emit({ type: 'text', text: res.headers.get('content-type')?.includes('text/event-stream') ? '\n\n' : msg.content + '\n\n' })
+      }
       for (const tc of toolCalls) {
         const fnName = tc.function?.name ?? ''
-        let parsedArgs: Record<string, unknown> = {}
+        await new Promise<void>(resolve => setImmediate(resolve))
+        signal?.throwIfAborted()
+        emit?.({ type: 'tool-start', name: fnName })
+        const ids = new Set<string>()
+        const unsubscribe = engine.subscribe(event => event.changed.block.forEach(id => ids.add(id)))
         try {
-          parsedArgs = tc.function?.arguments ? (JSON.parse(tc.function.arguments) as Record<string, unknown>) : {}
-        } catch {
-          parsedArgs = {}
-        }
-
-        try {
+          const parsedArgs = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>
           const toolResult = handleMcpToolCall(engine, fnName, parsedArgs, !allowEdit)
-          executedTools.push({
-            name: fnName,
-            ok: true,
-            summary: summarizeToolCall(fnName, parsedArgs, true)
-          })
+          const record: AiToolCallRecord = { name: fnName, ok: true, summary: summarizeToolCall(fnName, parsedArgs, true) }
+          if (WRITE_TOOLS.has(fnName) && !(fnName === 'restore_from_trash' && !ids.size)) {
+            record.saved = true
+            record.changedBlocks = [...ids].map(id => {
+              const block = engine.getBlock(id)
+              return { id, pageId: block && engine.tx.visibleOwningPageId(block),
+                title: richTextToPlainText(block?.properties.title).slice(0, 72) || block?.type || id }
+            })
+          }
+          executedTools.push(record)
+          emit?.({ type: 'tool-end', record })
           const serialized = JSON.stringify(toolResult)
           conversation.push({
             role: 'tool',
@@ -416,20 +397,22 @@ async function callOpenAiCompatible(
           executedTools.push({
             name: fnName,
             ok: false,
-            summary: summarizeToolCall(fnName, parsedArgs, false, errMsg)
+            summary: summarizeToolCall(fnName, {}, false, errMsg)
           })
+          emit?.({ type: 'tool-end', record: executedTools[executedTools.length - 1] })
           conversation.push({
             role: 'tool',
             tool_call_id: tc.id,
             content: JSON.stringify({ error: errMsg })
           })
-        }
+        } finally { unsubscribe() }
       }
       continue
     }
 
+    if (!msg?.content?.trim()) throw new Error('The model returned no answer. Please try again.')
     return {
-      content: msg?.content?.trim() ?? '',
+      content: (precedingText + msg.content).trim(),
       reasoning: combinedReasoning || undefined,
       model: lastModel,
       toolCalls: executedTools.length > 0 ? executedTools : undefined,
@@ -437,13 +420,7 @@ async function callOpenAiCompatible(
     }
   }
 
-  return {
-    content: '',
-    reasoning: combinedReasoning || undefined,
-    model: lastModel,
-    toolCalls: executedTools.length > 0 ? executedTools : undefined,
-    usage: lastUsage
-  }
+  throw new Error('AI tool round limit reached')
 }
 
 export async function testAiConnection(
@@ -477,11 +454,13 @@ export async function testAiConnection(
 export async function runAiCompletion(
   userDataDir: string,
   engine: TopiaEngine,
-  request: AiCompletionRequest
+  request: AiCompletionRequest,
+  signal?: AbortSignal,
+  emit?: (progress: AiProgress) => void
 ): Promise<AiCompletionResult> {
   const config = readAiConfig(userDataDir)
   if (!config.baseUrl.trim() || !config.model.trim()) {
     throw new Error('Please configure your AI provider and model in Settings -> AI first.')
   }
-  return callOpenAiCompatible(config, request, engine)
+  return callOpenAiCompatible(config, request, engine, signal, emit)
 }

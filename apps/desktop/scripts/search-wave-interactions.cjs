@@ -79,6 +79,20 @@ module.exports = async function ({ evaluate, until, point, click, command, key, 
   await until('!' + find('main [data-block-id="' + seed.nested + '"]'))
   assert.equal(await evaluate(history), transaction, 'Closing a search reveal must not add an undo entry')
 
+  const toggleButton = state => find('[data-block-id="' + seed.toggle + '"] [data-toggle-title] button[aria-expanded=' + q(String(state)) + ']')
+  const savedCollapse = 'window.topia.getBlock(' + q(seed.toggle) + ').then(block => Boolean(block.format.toggle_collapsed))'
+  await press(toggleButton(false))
+  await until(`(${savedCollapse}).then(value => !value)`)
+  await press(button('aside', 'Search or ask'))
+  await command('Input.insertText', { text: '正式发布后先审核执行方案' })
+  await until(`Boolean(${find(options)})`)
+  await key('Enter', 'Enter', 13)
+  await until(`Boolean(${target})`)
+  await press(toggleButton(true))
+  await until(savedCollapse)
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+  assert.equal(await evaluate('Boolean(' + toggleButton(false) + ')'), true, 'Search must respect a saved manual collapse')
+
   await press(button('aside', 'Search or ask'))
   await command('Input.imeSetComposition', { text: '发布 方案', selectionStart: 5, selectionEnd: 5 })
   await until(`${input}.value === '发布 方案'`)

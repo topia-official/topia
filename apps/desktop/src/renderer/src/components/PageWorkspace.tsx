@@ -1,3 +1,4 @@
+import { WebShare } from './WebShare'
 import { useUiText } from '@topia/core/ui-language'
 import { PageIcon } from '@topia/core/page-icon'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -27,6 +28,7 @@ import {
   audioMimeType,
   imageMimeType,
   MEDIA_FILE_ACCEPT,
+  SVG_MIME_TYPE,
   pdfMimeType,
   plainTextToRichText,
   requestsNewTab,
@@ -52,7 +54,7 @@ import {
 } from './PluginsHost'
 import { useWorkspacePageStyle } from '../utils/workspace-style'
 import { DatabaseContainer, type DatabaseActions, type DatabaseRecordSource, type DatabaseViewport } from '@topia/database'
-import { BlockEditor, restoreNativeSelection, snapshotNativeSelection, type BlockEditorActions, type BlockEditorHandle,
+import { BlockEditor, embeddedSvgFile, restoreNativeSelection, snapshotNativeSelection, type BlockEditorActions, type BlockEditorHandle,
   type BlockSelectionSnapshot, type EditorColor, type TextSelectionSnapshot } from '@topia/editor'
 import { RecordProperties, RecordTemplatePicker, useRecordBundle } from './RecordProperties'
 import { desktopAttachments, submitFormWithAttachments } from './database-attachments'
@@ -76,6 +78,8 @@ const resolvePageMentionIcons = async (ids: string[]) => {
 const searchPageCreationLocations = (query: string) => window.topia.searchPageCreationLocations(query)
 
 interface PageWorkspaceProps {
+  workspacePath: string
+  onShareSettings: () => void
   tabId: string | null
   scrollPositions: Map<string, number>
   databaseViewports: Map<string, DatabaseViewport>
@@ -92,6 +96,7 @@ interface PageWorkspaceProps {
   subtree: BlockSubtree | null
   searchBlockId?: string
   onCollapseRevealedBlock: (id: string) => BlockRecord | undefined
+  onToggleSaved: (block: BlockRecord) => void
   breadcrumbs: BreadcrumbItem[]
   canUndo: boolean
   canRedo: boolean
@@ -109,6 +114,8 @@ interface PageWorkspaceProps {
 }
 
 export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>(function PageWorkspace({
+  workspacePath,
+  onShareSettings,
   subtree,
   selectedDatabaseViews,
   onSelectDatabaseView,
@@ -120,6 +127,7 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
   onRememberColor,
   searchBlockId,
   onCollapseRevealedBlock,
+  onToggleSaved,
   breadcrumbs,
   canUndo,
   canRedo,
@@ -298,8 +306,8 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
 
 
   useEffect(() => {
-    return window.topia.onWorkspaceChanged(() => {
-      setDbRefreshTick((t) => t + 1)
+    return window.topia.onWorkspaceChanged(({ toggleChange, blockChange }) => {
+      if (!toggleChange && !blockChange) setDbRefreshTick((t) => t + 1)
     })
   }, [])
 
@@ -314,7 +322,7 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
   }, [styleMenuOpen])
 
   const handleUploadFiles = async (
-    files: FileList | null,
+    files: ArrayLike<File> | null,
     targetParentId?: string,
     afterBlockId?: string,
     beforeBlockId?: string
@@ -328,22 +336,34 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
       const audio = pdf ? undefined : audioMimeType(file.name, file.type)
       const video = pdf || audio ? undefined : videoMimeType(file.name, file.type)
       const image = pdf || audio || video ? undefined : imageMimeType(file.name, file.type)
+      const isHtml = !pdf && !audio && !video && !image && (/\.html?$/i.test(file.name) || file.type === 'text/html')
+      let htmlTitle = file.name.replace(/\.html?$/i, '').trim()
+      if (isHtml) {
+        try {
+          const text = new TextDecoder().decode(buffer)
+          const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(text)
+          if (titleMatch?.[1]?.trim()) htmlTitle = titleMatch[1].trim().slice(0, 80)
+        } catch {
+          // Keep filename fallback
+        }
+      }
       const asset = await window.topia.uploadAsset({
         filename: file.name,
-        mimeType: pdf || audio || video || image || file.type || 'application/octet-stream',
+        mimeType: pdf || audio || video || image || (isHtml ? 'text/html' : file.type) || 'application/octet-stream',
         bytes: new Uint8Array(buffer)
       })
       const created = await window.topia.createBlock({
         parentId: resolvedParentId,
-        type: pdf ? 'pdf' : audio ? 'audio' : video ? 'video' : image ? 'image' : 'file',
+        type: pdf ? 'pdf' : audio ? 'audio' : video ? 'video' : image ? 'image' : isHtml ? 'html' : 'file',
         afterId: lastInsertedId,
         beforeId: lastInsertedId ? undefined : beforeBlockId,
         properties: {
-          title: plainTextToRichText(asset.filename),
+          title: plainTextToRichText(isHtml ? htmlTitle : asset.filename),
           source: plainTextToRichText(`topia-asset://${asset.id}`)
         },
         format: {
-          display_source: `topia-asset://${asset.id}`
+          display_source: `topia-asset://${asset.id}`,
+          ...(isHtml ? { toggle_collapsed: true } : {})
         }
       })
       lastInsertedId = created.id
@@ -353,9 +373,11 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
 
   const pasteImageToParent = useCallback(async (file: File, parentId: string, afterBlockId?: string) => {
     const buffer = await file.arrayBuffer()
+    const mimeType = imageMimeType(file.name, file.type) ?? 'image/png'
+    const extension = mimeType === SVG_MIME_TYPE ? 'svg' : 'png'
     const asset = await window.topia.uploadAsset({
-      filename: file.name || `screenshot-${Date.now()}.png`,
-      mimeType: file.type || 'image/png',
+      filename: file.name || `screenshot-${Date.now()}.${extension}`,
+      mimeType,
       bytes: new Uint8Array(buffer)
     })
     await window.topia.createBlock({
@@ -515,6 +537,8 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
     [insertAiTextBelow]
   )
 
+  const subtreeRef = useRef(subtree)
+  subtreeRef.current = subtree
   const editorActions: BlockEditorActions = useMemo(
     () => ({
       convertSimpleTableToDatabase: (tableId: string) => window.topia.convertSimpleTableToDatabase(tableId),
@@ -533,7 +557,10 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
       updateBlockProperties: (id, patch) => window.topia.updateBlockProperties(id, patch),
       updateBlockFormat: async (id, patch) => {
         const restored = patch.toggle_collapsed === true && onCollapseRevealedBlock(id)
-        return restored || window.topia.updateBlockFormat(id, patch)
+        if (restored) return restored
+        const block = await window.topia.updateBlockFormat(id, patch)
+        if (typeof patch.toggle_collapsed === 'boolean') onToggleSaved(block)
+        return block
       },
       insertTypedDivider: id => window.topia.insertTypedDivider(id),
       applySlashBlockFormat: input => window.topia.applySlashBlockFormat(input),
@@ -579,6 +606,24 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
           bytes: new Uint8Array(await file.arrayBuffer())
         })
       },
+      onCopyLinkedImage: async image => {
+        // Chromium can copy the displayed original even when the image host disallows canvas access.
+        image.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+        await new Promise(requestAnimationFrame)
+        const rect = image.getBoundingClientRect()
+        const left = Math.max(rect.left, 0), right = Math.min(rect.right, window.innerWidth)
+        const top = Math.max(rect.top, 0), bottom = Math.min(rect.bottom, window.innerHeight)
+        for (const v of [0.5, 0.85, 0.15]) {
+          for (const u of [0.5, 0.15, 0.85]) {
+            const x = left + (right - left) * u, y = top + (bottom - top) * v
+            if (document.elementFromPoint(x, y) !== image) continue
+            await window.topia.copyImageAt(x, y)
+            notify('已复制图片')
+            return
+          }
+        }
+        throw new Error('未找到可见图片，请滚动到图片后重试')
+      },
       onCopyImage: async png => {
         await window.topia.copyImage(png)
         notify('已复制图片')
@@ -595,14 +640,14 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
       onOpenWorkspaceLink: openWorkspaceLink,
       onNotify: notify,
       onPasteImage: async (file, afterBlockId) => {
-        const afterBlock = afterBlockId ? subtree?.blocks[afterBlockId] : undefined
+        const afterBlock = afterBlockId ? subtreeRef.current?.blocks[afterBlockId] : undefined
         const resolvedParentId = afterBlock?.parent_id ?? page?.id
         if (!resolvedParentId) return
         await pasteImageToParent(file, resolvedParentId, afterBlockId)
       },
       onRequestUploadAsset: (afterBlockId, beforeBlockId, kind) => {
         const anchorId = beforeBlockId ?? afterBlockId
-        const anchor = anchorId ? subtree?.blocks[anchorId] : undefined
+        const anchor = anchorId ? subtreeRef.current?.blocks[anchorId] : undefined
         uploadTargetRef.current = {
           parentId: anchor?.parent_id ?? page?.id,
           afterBlockId,
@@ -618,14 +663,15 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
       },
       onNavigatePage: openPage
     }),
-    [closeSidePeek, dbRefreshTick, editSelectedBlocks, registerBlockPageDrag, lastEditorColor, notify, onCollapseRevealedBlock, onRefreshFormattedPage, onRememberColor, openPage, onRedo, onRequestMoveTo, onUndo, openWorkspaceLink, page?.id, pasteImageToParent, pickAsset, subtree?.blocks]
+    [closeSidePeek, dbRefreshTick, editSelectedBlocks, registerBlockPageDrag, lastEditorColor, notify, onCollapseRevealedBlock, onRefreshFormattedPage, onRememberColor, onToggleSaved, openPage, onRedo, onRequestMoveTo, onUndo, openWorkspaceLink, page?.id, pasteImageToParent, pickAsset]
   )
 
   useEffect(() => {
     if (!page) return
     const onPaste = (event: ClipboardEvent): void => {
-      const link = event.clipboardData?.getData('text/plain')
-      if (!link || !SYNCED_REFERENCE_PREFIXES.some(prefix => link.startsWith(prefix)) || !(event.target instanceof HTMLElement)) return
+      const data = event.clipboardData
+      if (!data || !(event.target instanceof HTMLElement)) return
+      const link = data.getData('text/plain')
       const target = event.target
       const editor = target.closest<HTMLElement>('[data-editor-page-id]')
       const header = target.matches('textarea[aria-label="Page title"]')
@@ -637,6 +683,17 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
         target.matches('[data-block-id], [tabindex="-1"]') && !target.closest('[data-database-view]')))) return
       const pageId = header?.dataset.pageHeader ?? editor?.dataset.editorPageId ?? peekRowId ?? page.id
       const anchor = editor ? target.closest<HTMLElement>('[data-block-id]') : null
+      if (!link || !SYNCED_REFERENCE_PREFIXES.some(prefix => link.startsWith(prefix))) {
+        // Focused text editors handle their own paste, including paste as plain text.
+        if (page.format.page_locked || target.closest('input, textarea, [contenteditable=true]')) return
+        const file = Array.from(data.files).find(file => imageMimeType(file.name, file.type) === SVG_MIME_TYPE) ?? embeddedSvgFile(data)
+        if (!file) return
+        event.preventDefault()
+        event.stopPropagation()
+        const block = anchor?.dataset.blockId ? subtreeRef.current?.blocks[anchor.dataset.blockId] : undefined
+        void pasteImageToParent(file, block?.parent_id ?? pageId, block?.id).catch(error => notify(String(error)))
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       void window.topia.pasteSyncedLink(link, pageId, anchor?.dataset.blockId).catch((error: Error) => {
@@ -645,7 +702,7 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
     }
     document.addEventListener('paste', onPaste, true)
     return () => document.removeEventListener('paste', onPaste, true)
-  }, [page, peekRowId, editorActions])
+  }, [page, peekRowId, editorActions, pasteImageToParent, notify])
 
   const databaseActions: DatabaseActions = useMemo(
     () => ({
@@ -811,24 +868,39 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
 
   const unresolvedCount = comments.filter((c) => !c.resolved).length
 
+  const dropPageId = (event: React.DragEvent): string | undefined => {
+    const target = event.target instanceof Element ? event.target : null
+    return target?.closest<HTMLElement>('[data-editor-page-id]')?.dataset.editorPageId
+      ?? target?.closest<HTMLElement>('[data-page-header]')?.dataset.pageHeader
+      ?? (target?.closest('[data-page-find-scope="peek"]') ? peekRowId ?? undefined : undefined)
+  }
+
   return (
     <main ref={workspace}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault()
           setDragOver(true)
+        } else if (e.dataTransfer.types.some(type => ['text/html', 'text/uri-list', SVG_MIME_TYPE].includes(type))) {
+          // The payload of a browser drag is available only on drop.
+          e.preventDefault()
         }
       }}
       onDragLeave={() => setDragOver(false)}
+      onDropCapture={(e) => {
+        if (e.dataTransfer.files.length) return
+        const svg = embeddedSvgFile(e.dataTransfer)
+        if (!svg) return
+        e.preventDefault()
+        e.stopPropagation()
+        setDragOver(false)
+        if (!isLocked) void handleUploadFiles([svg], dropPageId(e)).catch(error => notify(String(error)))
+      }}
       onDrop={(e) => {
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           e.preventDefault()
           setDragOver(false)
-          const target = e.target instanceof Element ? e.target : null
-          const parentId = target?.closest<HTMLElement>('[data-editor-page-id]')?.dataset.editorPageId
-            ?? target?.closest<HTMLElement>('[data-page-header]')?.dataset.pageHeader
-            ?? (target?.closest('[data-page-find-scope="peek"]') ? peekRowId ?? undefined : undefined)
-          void handleUploadFiles(e.dataTransfer.files, parentId).catch(error => notify(String(error)))
+          void handleUploadFiles(e.dataTransfer.files, dropPageId(e)).catch(error => notify(String(error)))
         }
       }}
       className={`relative flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
@@ -851,6 +923,7 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
             <span>AI</span>
           </button>
 
+          <WebShare key={page.id} pageId={page.id} views={selectedDatabaseViews} onSettings={onShareSettings}/>
           {pluginUi.topbarButtons.map((btn) => (
             <button
               key={btn.id}
@@ -866,18 +939,7 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
             </button>
           ))}
 
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(workspaceLink({ pageId: page.id }))
-              setToastMessage('已复制页面链接')
-              setTimeout(() => setToastMessage((c) => (c === '已复制页面链接' ? null : c)), 2000)
-            }}
-            title={t('复制页面链接', 'Copy page link', true)}
-            className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Link2 size={15} />
-          </button>
+
 
           <button
             type="button"
@@ -1167,12 +1229,14 @@ export const PageWorkspace = forwardRef<PageWorkspaceHandle, PageWorkspaceProps>
         )}
 
         {/* Collapsible Topia AI Right Sidebar Drawer */}
-        {aiSidebarOpen && page && (
+        {aiSidebarOpen && workspacePath && page && (
           <AiSidebarDrawer
+            key={workspacePath}
+            workspacePath={workspacePath}
             currentPageId={page.id}
             currentPageTitle={richTextToPlainText(page.properties.title) || 'Untitled'}
             currentPageText={currentPagePlainText}
-            onNavigatePage={(targetPageId) => openPage(targetPageId, false)}
+            onNavigatePage={(targetPageId, blockId) => openPage(targetPageId, false, blockId)}
             onInsertToPage={(text) => insertAiTextBelow(undefined, text)}
             onClose={() => setPageDrawer(null)}
           />
